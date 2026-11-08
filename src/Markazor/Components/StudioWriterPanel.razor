@@ -37,8 +37,8 @@
             <span class="markazor-status-pill @ContentSourceClass">@ContentSourceText</span>
             <div class="markazor-actions">
                 <button type="button" class="markazor-browser-toggle" aria-controls="markazor-content-browser" aria-expanded="@fileBrowserOpen" @onclick="ToggleFileBrowser">Articles</button>
-                <button type="button" @onclick="ReloadSetupAsync" disabled="@isBusy">Refresh</button>
-                <button type="button" @onclick="OpenSetup" disabled="@isBusy">Setup</button>
+                <button type="button" @onclick="ReloadSetupAsync" disabled="@IsBusy">@(operation == WriterOperation.LoadingArticles ? "Refreshing..." : "Refresh")</button>
+                <button type="button" @onclick="OpenSetup" disabled="@IsBusy">Setup</button>
             </div>
         </div>
     </header>
@@ -50,7 +50,7 @@
 
     @if (!string.IsNullOrWhiteSpace(message))
     {
-        <p class="@MessageClass">@message</p>
+        <p class="@MessageClass" role="status">@message</p>
     }
 
     <section class="markazor-editor-layout" aria-label="Editor workspace">
@@ -79,11 +79,11 @@
                         <span>Slug</span>
                         <input value="@newDraftSlug" @oninput="OnNewDraftSlugInput" />
                     </label>
-                    <button type="button" @onclick="CreateDraftAsync" disabled="@isBusy">New Draft</button>
+                    <button type="button" @onclick="CreateDraftAsync" disabled="@IsBusy">New Draft</button>
                 </div>
             </details>
 
-            <div class="markazor-article-list">
+            <div class="markazor-article-list" aria-busy="@(operation == WriterOperation.LoadingArticles ? "true" : "false")">
                 @foreach (MarkazorContentEntry entry in entries)
                 {
                     <div class="@GetArticleRowClass(entry)">
@@ -93,12 +93,12 @@
                                    type="checkbox"
                                    checked="@IsSelected(entry.RelativePath)"
                                    @onchange="args => ToggleDraftSelection(entry.RelativePath, args)"
-                                   disabled="@isBusy" />
+                                   disabled="@IsBusy" />
                         }
                         <button class="@GetArticleButtonClass(entry)"
                                 type="button"
                                 @onclick="() => LoadArticleAsync(entry)"
-                                disabled="@isBusy">
+                                disabled="@IsBusy">
                             <span class="markazor-article-title-line">
                                 <span class="markazor-article-title">@entry.Title</span>
                             </span>
@@ -106,7 +106,11 @@
                         </button>
                     </div>
                 }
-                @if (entries.Count == 0)
+                @if (operation == WriterOperation.LoadingArticles)
+                {
+                    <p class="markazor-muted">@OperationText</p>
+                }
+                else if (entries.Count == 0)
                 {
                     <p class="markazor-muted">@EmptyContentText</p>
                 }
@@ -118,7 +122,7 @@
                         type="button"
                         @onclick="PublishSelectedAsync"
                         disabled="@(!CanPublishSelected)">
-                    Publish selected (@selectedDraftPaths.Count)
+                    @(operation == WriterOperation.PublishingSelected ? "Publishing..." : $"Publish selected ({selectedDraftPaths.Count})")
                 </button>
             }
             @if (SelectedDraftIsDirty)
@@ -140,13 +144,13 @@
                 {
                     <div class="markazor-document-header-tools">
                         <div class="markazor-document-state">
-                            <span class="markazor-status-pill @(IsDirty ? "is-waiting" : "is-ready")">@DirtyText</span>
+                            <span class="markazor-status-pill @(IsBusy || IsDirty ? "is-waiting" : "is-ready")" role="status">@(OperationText ?? DirtyText)</span>
                             <span>@WordCount words</span>
                         </div>
                         <div class="markazor-actions markazor-document-actions">
-                            <button type="button" @onclick="SaveAsync" disabled="@(!CanSave)">Save</button>
+                            <button type="button" @onclick="SaveAsync" disabled="@(!CanSave)">@(operation == WriterOperation.Saving ? "Saving..." : "Save")</button>
                             <button class="markazor-action-danger" type="button" @onclick="DeleteAsync" disabled="@(!CanDelete)">@DeleteText</button>
-                            <button class="markazor-action-primary" type="button" @onclick="PublishAsync" disabled="@(!CanPublish)">Publish</button>
+                            <button class="markazor-action-primary" type="button" @onclick="PublishAsync" disabled="@(!CanPublish)">@(operation == WriterOperation.Publishing ? "Publishing..." : "Publish")</button>
                         </div>
                     </div>
                 }
@@ -154,7 +158,7 @@
 
             @if (!HasDocument)
             {
-                <p class="markazor-muted">Select a document or create a draft.</p>
+                <p class="markazor-muted" role="status">@(OperationText ?? "Select a document or create a draft.")</p>
             }
             else
             {
@@ -164,38 +168,38 @@
                         <div class="markazor-metadata-primary">
                             <label class="markazor-field markazor-title-field">
                                 <span>Title</span>
-                                <input value="@metadata.Title" @oninput="OnMetadataTitleInput" disabled="@isBusy" />
+                                <input value="@metadata.Title" @oninput="OnMetadataTitleInput" disabled="@IsBusy" />
                             </label>
                             <label class="markazor-field markazor-slug-field">
                                 <span>Slug</span>
-                                <input value="@metadata.Slug" @oninput="OnMetadataSlugInput" disabled="@isBusy" />
+                                <input value="@metadata.Slug" @oninput="OnMetadataSlugInput" disabled="@IsBusy" />
                             </label>
                         </div>
                         <label class="markazor-field markazor-path-field">
                             <span>Path</span>
-                            <input value="@documentPath" @oninput="OnDocumentPathInput" disabled="@(!isNewDocument || isBusy)" />
+                            <input value="@documentPath" @oninput="OnDocumentPathInput" disabled="@(!isNewDocument || IsBusy)" />
                         </label>
                         <div class="markazor-metadata-secondary">
                             <label class="markazor-field markazor-date-field">
                                 <span>Published</span>
-                                <input type="datetime-local" @bind="metadata.PublishedAt" @bind:format="yyyy-MM-ddTHH:mm:ss" disabled="@isBusy" />
+                                <input type="datetime-local" @bind="metadata.PublishedAt" @bind:format="yyyy-MM-ddTHH:mm:ss" disabled="@IsBusy" />
                             </label>
                             <label class="markazor-field markazor-checkbox-field">
-                                <input type="checkbox" @bind="metadata.IsDraft" disabled="@isBusy" />
+                                <input type="checkbox" @bind="metadata.IsDraft" disabled="@IsBusy" />
                                 <span>Draft</span>
                             </label>
                             <label class="markazor-field markazor-category-field">
                                 <span>Category</span>
-                                <input @bind="metadata.Category" disabled="@isBusy" />
+                                <input @bind="metadata.Category" disabled="@IsBusy" />
                             </label>
                             <label class="markazor-field markazor-tags-field">
                                 <span>Tags</span>
-                                <input @bind="metadata.Tags" placeholder="dotnet, blazor, writing" disabled="@isBusy" />
+                                <input @bind="metadata.Tags" placeholder="dotnet, blazor, writing" disabled="@IsBusy" />
                             </label>
                         </div>
                         <label class="markazor-field markazor-summary-field">
                             <span>Summary</span>
-                            <textarea @bind="metadata.Summary" disabled="@isBusy"></textarea>
+                            <textarea @bind="metadata.Summary" disabled="@IsBusy"></textarea>
                         </label>
                     </section>
                 </details>
@@ -205,7 +209,7 @@
                                                 DocumentKey="@documentKey"
                                                 @ref="markdownEditor"
                                                 ValueChanged="OnMarkdownChanged"
-                                                Disabled="@isBusy"
+                                                Disabled="@IsBusy"
                                                 SaveRequested="SaveRequestedAsync"
                                                 ExternalImageRequested="InsertExternalImageAsync"
                                                 ImageUploadRequested="UploadImageAsync"
@@ -234,8 +238,8 @@
                             </label>
                         </div>
                         <div class="markazor-actions">
-                            <button type="button" @onclick="UseRemoteAsync" disabled="@isBusy">Use GitHub version</button>
-                            <button type="button" @onclick="SaveLocalOverLatestAsync" disabled="@isBusy">Save editor over latest</button>
+                            <button type="button" @onclick="UseRemoteAsync" disabled="@IsBusy">Use GitHub version</button>
+                            <button type="button" @onclick="SaveLocalOverLatestAsync" disabled="@IsBusy">@(operation == WriterOperation.Saving ? "Saving..." : "Save editor over latest")</button>
                         </div>
                     </section>
                 }
@@ -268,7 +272,7 @@
     private string? sha;
     private string? pendingDeleteSha;
     private string? message;
-    private bool isBusy;
+    private WriterOperation operation;
     private bool isNewDocument;
     private bool isSuccessMessage;
     private bool isLocalPreview;
@@ -282,7 +286,11 @@
     private readonly HashSet<string> selectedDraftPaths = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingEditorAsset> pendingAssets = new(StringComparer.Ordinal);
 
-    private bool CanWrite => !isLocalPreview && !isBusy && Session.IsAuthenticated && diagnostics?.Ready == true;
+    private enum WriterOperation { None, LoadingArticles, OpeningArticle, CreatingDraft, Saving, Publishing, PublishingSelected, Deleting }
+
+    private bool IsBusy => operation != WriterOperation.None;
+
+    private bool CanWrite => !isLocalPreview && !IsBusy && Session.IsAuthenticated && diagnostics?.Ready == true;
 
     private bool CanSave => CanWrite && HasDocument && metadata.HasRequiredValues && !string.IsNullOrWhiteSpace(BodyMarkdown);
 
@@ -307,7 +315,19 @@
 
     private string DirtyText => IsDirty ? "Unsaved" : "Saved";
 
-    private string DeleteText => pendingDeleteSha is null ? "Delete" : "Delete latest version";
+    private string DeleteText => operation == WriterOperation.Deleting ? "Deleting..."
+        : pendingDeleteSha is null ? "Delete" : "Delete latest version";
+
+    private string? OperationText => operation switch
+    {
+        WriterOperation.LoadingArticles => "Loading articles from GitHub...",
+        WriterOperation.OpeningArticle => "Opening article...",
+        WriterOperation.CreatingDraft => "Creating draft...",
+        WriterOperation.Saving => "Saving to GitHub...",
+        WriterOperation.Publishing or WriterOperation.PublishingSelected => "Publishing to GitHub...",
+        WriterOperation.Deleting => "Deleting from GitHub...",
+        _ => null,
+    };
 
     private string DocumentHeading => string.IsNullOrWhiteSpace(documentPath)
         ? "No file selected"
@@ -343,10 +363,8 @@
 
     private string MessageClass => isSuccessMessage ? "markazor-success" : "markazor-alert";
 
-    private string? StatusLine => isLocalPreview
+    private string? StatusLine => isLocalPreview || status is null
         ? null
-        : status is null
-        ? isBusy && string.IsNullOrWhiteSpace(message) ? "Loading setup status..." : null
         : status.Ready
             ? Session.IsAuthenticated
                 ? diagnostics?.Ready == true
@@ -367,11 +385,27 @@
         await ReloadSetupAsync().ConfigureAwait(false);
     }
 
-    private async Task ReloadSetupAsync()
+    private async Task RunOperationAsync(WriterOperation pending, Func<Task> action)
     {
-        isBusy = true;
-        message = null;
+        if (IsBusy)
+        {
+            return;
+        }
 
+        operation = pending;
+        message = null;
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        finally
+        {
+            operation = WriterOperation.None;
+        }
+    }
+
+    private Task ReloadSetupAsync() => RunOperationAsync(WriterOperation.LoadingArticles, async () =>
+    {
         try
         {
             status = isLocalPreview
@@ -390,7 +424,7 @@
 
             if (diagnostics?.Ready == true && !isLocalPreview)
             {
-                _ = await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await Catalog.RefreshAsync().ConfigureAwait(false);
             }
             PruneDraftSelection();
             IReadOnlyList<MarkazorContentEntry> editorEntries = EditorEntries;
@@ -405,31 +439,15 @@
         {
             SetError(DescribeSetupFailure(ex));
         }
-        finally
-        {
-            isBusy = false;
-        }
-    }
+    });
 
-    private async Task LoadArticleAsync(MarkazorContentEntry entry)
+    private Task LoadArticleAsync(MarkazorContentEntry entry) => RunOperationAsync(WriterOperation.OpeningArticle, async () =>
     {
-        if (!await ConfirmDiscardAsync().ConfigureAwait(false))
-        {
-            return;
-        }
-
-        isBusy = true;
-        message = null;
-
-        try
+        if (await ConfirmDiscardAsync().ConfigureAwait(false))
         {
             await LoadArticleCoreAsync(entry).ConfigureAwait(false);
         }
-        finally
-        {
-            isBusy = false;
-        }
-    }
+    });
 
     private async Task LoadArticleCoreAsync(MarkazorContentEntry entry)
     {
@@ -454,7 +472,7 @@
             {
                 Catalog.Remove(entry.RelativePath);
                 selectedDraftPaths.Remove(entry.RelativePath);
-                _ = await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetError("This file no longer exists on GitHub. The content list was refreshed.");
             }
             else
@@ -464,7 +482,7 @@
         }
     }
 
-    private async Task CreateDraftAsync()
+    private Task CreateDraftAsync() => RunOperationAsync(WriterOperation.CreatingDraft, async () =>
     {
         if (!await ConfirmDiscardAsync().ConfigureAwait(false))
         {
@@ -484,57 +502,26 @@
         SetSuccess("Draft ready.");
         fileBrowserOpen = false;
         ResetNewDraftDefaults();
-    }
+    });
 
-    private async Task SaveAsync()
+    private Task SaveAsync() => CanSave ? SaveDocumentAsync(sha) : Task.CompletedTask;
+
+    private Task SaveLocalOverLatestAsync() => CanWrite && conflict is not null
+        ? SaveDocumentAsync(conflict.RemoteSha)
+        : Task.CompletedTask;
+
+    private Task SaveDocumentAsync(string? expectedSha) => RunOperationAsync(WriterOperation.Saving, async () =>
     {
         await FlushEditorAsync().ConfigureAwait(false);
-        isBusy = true;
-        message = null;
         pendingDeleteSha = null;
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await Editor.SaveAsync(
+            documentPath,
+            CurrentMarkdown,
+            expectedSha,
+            GetReferencedPendingEditorAssets()).ConfigureAwait(false);
 
-        try
-        {
-            MarkazorEditorOperationResult<MarkazorEditorDocument> result = await Editor.SaveAsync(
-                documentPath,
-                CurrentMarkdown,
-                sha,
-                GetReferencedPendingEditorAssets()).ConfigureAwait(false);
-
-            await HandleSaveResultAsync(result).ConfigureAwait(false);
-        }
-        finally
-        {
-            isBusy = false;
-        }
-    }
-
-    private async Task SaveLocalOverLatestAsync()
-    {
-        await FlushEditorAsync().ConfigureAwait(false);
-        if (conflict is null)
-        {
-            return;
-        }
-
-        isBusy = true;
-        message = null;
-
-        try
-        {
-            MarkazorEditorOperationResult<MarkazorEditorDocument> result = await Editor.SaveAsync(
-                documentPath,
-                CurrentMarkdown,
-                conflict.RemoteSha,
-                GetReferencedPendingEditorAssets()).ConfigureAwait(false);
-
-            await HandleSaveResultAsync(result).ConfigureAwait(false);
-        }
-        finally
-        {
-            isBusy = false;
-        }
-    }
+        await HandleSaveResultAsync(result).ConfigureAwait(false);
+    });
 
     private async Task HandleSaveResultAsync(MarkazorEditorOperationResult<MarkazorEditorDocument> result)
     {
@@ -543,7 +530,7 @@
             MarkReferencedPendingAssetsUploaded();
             await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
             Catalog.UpsertDocument(result.Value.Path, result.Value.Markdown, result.Value.Sha);
-            _ = await RefreshEditorCatalogAsync().ConfigureAwait(false);
+            await RefreshEditorCatalogAsync().ConfigureAwait(false);
             SetSuccess("Saved to GitHub.");
         }
         else
@@ -553,14 +540,16 @@
         }
     }
 
-    private async Task DeleteAsync()
+    private Task DeleteAsync()
     {
-        isBusy = true;
-        message = null;
-        string deletedPath = documentPath;
-
-        try
+        if (!CanDelete)
         {
+            return Task.CompletedTask;
+        }
+
+        return RunOperationAsync(WriterOperation.Deleting, async () =>
+        {
+            string deletedPath = documentPath;
             MarkazorEditorOperationResult result = await Editor.DeleteAsync(
                 documentPath,
                 pendingDeleteSha ?? sha).ConfigureAwait(false);
@@ -569,7 +558,7 @@
             {
                 selectedDraftPaths.Remove(deletedPath);
                 await ApplyDocumentAsync(new MarkazorEditorDocument(string.Empty, string.Empty, null), isNew: false).ConfigureAwait(false);
-                _ = await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetSuccess("Deleted from GitHub.");
             }
             else
@@ -579,22 +568,20 @@
                     ? result.Message ?? "Unable to delete file."
                     : "The file changed on GitHub. Delete again to remove the latest version.");
             }
-        }
-        finally
-        {
-            isBusy = false;
-        }
+        });
     }
 
-    private async Task PublishAsync()
+    private Task PublishAsync()
     {
-        await FlushEditorAsync().ConfigureAwait(false);
-        isBusy = true;
-        message = null;
-        string draftPath = documentPath;
-
-        try
+        if (!CanPublish)
         {
+            return Task.CompletedTask;
+        }
+
+        return RunOperationAsync(WriterOperation.Publishing, async () =>
+        {
+            await FlushEditorAsync().ConfigureAwait(false);
+            string draftPath = documentPath;
             MarkazorEditorOperationResult<MarkazorEditorDocument> result = await Editor.PublishDraftAsync(
                 draftPath,
                 CurrentMarkdown,
@@ -606,33 +593,31 @@
                 MarkReferencedPendingAssetsUploaded();
                 selectedDraftPaths.Remove(draftPath);
                 await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
-                _ = await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetSuccess("Published. Static Web Apps deployment is pending.");
             }
             else
             {
                 SetError(result.Message ?? "Unable to publish draft.");
             }
-        }
-        finally
-        {
-            isBusy = false;
-        }
+        });
     }
 
-    private async Task PublishSelectedAsync()
+    private Task PublishSelectedAsync()
     {
-        await FlushEditorAsync().ConfigureAwait(false);
         if (!CanPublishSelected)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        isBusy = true;
-        message = null;
-
-        try
+        return RunOperationAsync(WriterOperation.PublishingSelected, async () =>
         {
+            await FlushEditorAsync().ConfigureAwait(false);
+            if (SelectedDraftIsDirty)
+            {
+                return;
+            }
+
             string[] orderedDraftPaths = [.. selectedDraftPaths.Order(StringComparer.Ordinal)];
             int currentDraftIndex = Array.FindIndex(
                 orderedDraftPaths,
@@ -647,7 +632,7 @@
                 {
                     await ApplyDocumentAsync(result.PublishedDocuments[currentDraftIndex], isNew: false).ConfigureAwait(false);
                 }
-                _ = await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await RefreshEditorCatalogAsync().ConfigureAwait(false);
 
                 string commit = string.IsNullOrWhiteSpace(result.CommitSha)
                     ? "the new commit"
@@ -659,24 +644,23 @@
             {
                 SetError(result.Message ?? "Unable to publish the selected drafts.");
             }
-        }
-        finally
-        {
-            isBusy = false;
-        }
+        });
     }
 
-    private async Task UseRemoteAsync()
+    private Task UseRemoteAsync()
     {
-        if (conflict is null)
+        if (conflict is not { } remote)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        await ApplyDocumentAsync(
-            new MarkazorEditorDocument(conflict.Path, conflict.RemoteMarkdown, conflict.RemoteSha),
-            isNew: false).ConfigureAwait(false);
-        SetSuccess("Using the GitHub version.");
+        return RunOperationAsync(WriterOperation.OpeningArticle, async () =>
+        {
+            await ApplyDocumentAsync(
+                new MarkazorEditorDocument(remote.Path, remote.RemoteMarkdown, remote.RemoteSha),
+                isNew: false).ConfigureAwait(false);
+            SetSuccess("Using the GitHub version.");
+        });
     }
 
     private async Task ApplyDocumentAsync(
@@ -992,12 +976,10 @@
         }
     }
 
-    private async Task<IReadOnlyList<MarkazorContentEntry>> RefreshEditorCatalogAsync()
+    private async Task RefreshEditorCatalogAsync()
     {
-        IReadOnlyList<MarkazorContentEntry> entries = await Catalog.RefreshAsync().ConfigureAwait(false);
+        await Catalog.RefreshAsync().ConfigureAwait(false);
         PruneDraftSelection();
-
-        return entries;
     }
 
     private void PruneDraftSelection()

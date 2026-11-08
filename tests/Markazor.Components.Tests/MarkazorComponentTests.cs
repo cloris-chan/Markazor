@@ -845,10 +845,12 @@ public sealed class MarkazorComponentTests
     }
 
     [Fact]
-    public void EditorShowsConflictRecoveryAndAllowsDirtyPublish()
+    public async Task EditorShowsSavingBeforeFlushingAndAllowsConflictRecovery()
     {
         using BunitContext context = new();
         context.JSInterop.Mode = JSRuntimeMode.Loose;
+        var flush = context.JSInterop.SetupModule("./_content/Markazor/markazor-markdown-editor.js")
+            .Setup<string>("getValue", _ => true);
         FakeSession session = new();
         FakeCatalog catalog = new();
         FakeEditor editor = new();
@@ -863,14 +865,23 @@ public sealed class MarkazorComponentTests
 
         component.WaitForAssertion(() =>
             Assert.Contains("drafts/hello.md", component.Markup, StringComparison.Ordinal));
-        component.Find(".markazor-editor-textarea").Input("Local edit");
+        await component.Find(".markazor-editor-textarea").InputAsync(new() { Value = "Local edit" });
         AngleSharp.Dom.IElement publish = component.FindAll("button")
             .Single(button => string.Equals(button.TextContent.Trim(), "Publish", StringComparison.Ordinal));
         Assert.False(publish.HasAttribute("disabled"));
 
-        component.FindAll("button")
+        Task saving = component.FindAll("button")
             .Single(button => string.Equals(button.TextContent.Trim(), "Save", StringComparison.Ordinal))
-            .Click();
+            .ClickAsync(new());
+
+        component.WaitForAssertion(() =>
+        {
+            Assert.Equal("Saving to GitHub...", component.Find(".markazor-document-state [role='status']").TextContent);
+            Assert.True(component.FindAll("button").Single(button => button.TextContent.Trim() == "Saving...").HasAttribute("disabled"));
+            Assert.Null(editor.LastSavedPath);
+        });
+        flush.SetResult("Local edit");
+        await saving.ConfigureAwait(true);
 
         component.WaitForAssertion(() =>
         {
@@ -1044,33 +1055,19 @@ public sealed class MarkazorComponentTests
     }
 
     [Fact]
-    public void EditorRefreshesLiveCatalogAfterSinglePublish()
+    public async Task EditorShowsLoadingAndPreventsDuplicatePublishWhileGitHubResponds()
     {
         using BunitContext context = new();
         context.JSInterop.Mode = JSRuntimeMode.Loose;
         FakeSession session = new();
-        FakeCatalog catalog = new();
+        TaskCompletionSource catalogReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeCatalog catalog = new([]) { RefreshDelay = catalogReady.Task };
         catalog.EnqueueRefresh(
             [ContentEntry("drafts/hello.md", "Hello", isDraft: true, sha: "draft-sha")]);
         catalog.EnqueueRefresh(
             [ContentEntry("posts/hello.md", "Hello", isDraft: false, sha: "post-sha")]);
-        FakeEditor editor = new()
-        {
-            PublishResult = new MarkazorEditorOperationResult<MarkazorEditorDocument>(
-                true,
-                new MarkazorEditorDocument(
-                    "posts/hello.md",
-                    """
-                    ---
-                    title: Hello
-                    draft: false
-                    ---
-
-                    Draft body
-                    """,
-                    "post-sha"),
-                null),
-        };
+        TaskCompletionSource<MarkazorEditorOperationResult<MarkazorEditorDocument>> published = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeEditor editor = new() { PublishTask = published.Task };
         context.Services.AddSingleton<IMarkazorClientSession>(session);
         context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
@@ -1081,14 +1078,44 @@ public sealed class MarkazorComponentTests
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
 
         component.WaitForAssertion(() =>
+        {
+            Assert.Equal("true", component.Find(".markazor-article-list").GetAttribute("aria-busy"));
+            Assert.Contains("Loading articles from GitHub...", component.Find(".markazor-article-list").TextContent, StringComparison.Ordinal);
+            Assert.DoesNotContain("No documents yet.", component.Markup, StringComparison.Ordinal);
+        });
+        catalogReady.SetResult();
+        component.WaitForAssertion(() =>
             Assert.Contains("drafts/hello.md", component.Markup, StringComparison.Ordinal));
 
-        component.FindAll("button")
-            .Single(button => string.Equals(button.TextContent.Trim(), "Publish", StringComparison.Ordinal))
-            .Click();
+        AngleSharp.Dom.IElement publishButton = component.Find(".markazor-document-actions .markazor-action-primary");
+        Task publishing = publishButton.ClickAsync(new());
+        component.WaitForAssertion(() =>
+        {
+            Assert.Equal("Publishing...", publishButton.TextContent);
+            Assert.True(publishButton.HasAttribute("disabled"));
+            Assert.Equal("Publishing to GitHub...", component.Find(".markazor-document-state [role='status']").TextContent);
+        });
+
+        Task duplicateClick = publishButton.ClickAsync(new());
+        published.SetResult(new(
+            true,
+            new MarkazorEditorDocument(
+                "posts/hello.md",
+                """
+                ---
+                title: Hello
+                draft: false
+                ---
+
+                Draft body
+                """,
+                "post-sha"),
+            null));
+        await Task.WhenAll(publishing, duplicateClick);
 
         component.WaitForAssertion(() =>
         {
+            Assert.Equal(1, editor.PublishCount);
             Assert.Contains("Static Web Apps deployment is pending.", component.Markup, StringComparison.Ordinal);
             Assert.Contains("posts/hello.md", component.Markup, StringComparison.Ordinal);
             Assert.DoesNotContain("drafts/hello.md", component.Markup, StringComparison.Ordinal);
@@ -1354,21 +1381,24 @@ public sealed class MarkazorComponentTests
 
         public int RefreshCount { get; private set; }
 
+        public Task RefreshDelay { get; init; } = Task.CompletedTask;
+
         public void EnqueueRefresh(IReadOnlyList<MarkazorContentEntry> nextEntries)
         {
             refreshEntries.Enqueue(nextEntries);
         }
 
-        public Task<IReadOnlyList<MarkazorContentEntry>> RefreshAsync(
+        public async Task<IReadOnlyList<MarkazorContentEntry>> RefreshAsync(
             CancellationToken cancellationToken = default)
         {
             RefreshCount++;
+            await RefreshDelay.ConfigureAwait(false);
             if (refreshEntries.TryDequeue(out IReadOnlyList<MarkazorContentEntry>? nextEntries))
             {
                 entries = [.. nextEntries];
             }
 
-            return Task.FromResult(Entries);
+            return Entries;
         }
 
         public void UpsertDocument(string path, string markdown, string? sha)
@@ -1390,7 +1420,7 @@ public sealed class MarkazorComponentTests
     {
         public MarkazorEditorOperationResult<MarkazorEditorDocument>? LoadResult { get; init; }
 
-        public MarkazorEditorOperationResult<MarkazorEditorDocument>? PublishResult { get; init; }
+        public Task<MarkazorEditorOperationResult<MarkazorEditorDocument>>? PublishTask { get; init; }
 
         public bool SaveSucceeds { get; init; }
 
@@ -1409,6 +1439,7 @@ public sealed class MarkazorComponentTests
         public string? LastPublishedDraftSha { get; private set; }
 
         public IReadOnlyList<MarkazorEditorAsset>? LastPublishedAssets { get; private set; }
+        public int PublishCount { get; private set; }
 
         public Task<MarkazorEditorOperationResult<MarkazorEditorDocument>> LoadAsync(
             string path,
@@ -1478,12 +1509,13 @@ public sealed class MarkazorComponentTests
             IReadOnlyList<MarkazorEditorAsset>? assets = null,
             CancellationToken cancellationToken = default)
         {
+            PublishCount++;
             LastPublishedDraftPath = draftPath;
             LastPublishedMarkdown = markdown;
             LastPublishedDraftSha = draftSha;
             LastPublishedAssets = assets;
 
-            return Task.FromResult(PublishResult ?? new MarkazorEditorOperationResult<MarkazorEditorDocument>(
+            return PublishTask ?? Task.FromResult(new MarkazorEditorOperationResult<MarkazorEditorDocument>(
                 false,
                 null,
                 "Publish is not configured."));

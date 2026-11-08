@@ -20,7 +20,7 @@
         <div class="markazor-header-actions">
             <span class="markazor-status-pill @ReadyClass" role="status">@ReadyText</span>
             <div class="markazor-actions">
-                <button type="button" @onclick="ReloadAsync" disabled="@isBusy">Check again</button>
+                <button type="button" @onclick="ReloadAsync" disabled="@isBusy">@(isLoading ? "Checking..." : "Check again")</button>
             </div>
         </div>
     </header>
@@ -150,7 +150,7 @@
                         <li>Return here and authorize GitHub with an account that can write to that repository.</li>
                     </ol>
                     <div class="markazor-actions">
-                        <button type="button" @onclick="AuthorizeAsync" disabled="@(!CanAuthorize)">@(Session.IsAuthenticated ? "Authorize again" : "Authorize GitHub")</button>
+                        <button type="button" @onclick="AuthorizeAsync" disabled="@(!CanAuthorize)">@(isBusy ? "Opening GitHub..." : Session.IsAuthenticated ? "Authorize again" : "Authorize GitHub")</button>
                     </div>
                     @if (!isBusy && !string.IsNullOrWhiteSpace(AuthorizationDisabledReason))
                     {
@@ -259,7 +259,7 @@
     private int CurrentStep => !HasEffectiveClientId ? 1 : !HasClientSecret ? 2
         : !Session.IsAuthenticated ? 3 : 4;
 
-    private string ReadyText => isLoading ? "Checking..." : status is null ? "Unavailable"
+    private string ReadyText => isLoading ? "Checking..." : isBusy ? "Opening GitHub..." : status is null ? "Unavailable"
         : CanOpenWrite ? "Ready to write" : $"Step {CurrentStep} of 4";
 
     private string ReadyClass => CanOpenWrite ? "is-ready" : "is-waiting";
@@ -352,6 +352,11 @@
 
     private async Task ReloadAsync()
     {
+        if (isBusy)
+        {
+            return;
+        }
+
         isBusy = true;
         isLoading = true;
         errorMessage = null;
@@ -372,7 +377,6 @@
                 }
             }
 
-            // Restore sign-in even before the first repository settings file exists.
             if (MarkazorSetupReadiness.HasAuthorizationConfiguration(status)
                 && await Session.GetAccessTokenAsync().ConfigureAwait(false) is not null
                 && MarkazorSetupReadiness.HasRepositoryConfiguration(status))
@@ -421,6 +425,11 @@
 
     private async Task AuthorizeAsync()
     {
+        if (!CanAuthorize)
+        {
+            return;
+        }
+
         isBusy = true;
         errorMessage = null;
         errorDetails = null;

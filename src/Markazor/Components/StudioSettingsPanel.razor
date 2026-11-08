@@ -16,9 +16,9 @@
             <h1>Settings</h1>
         </div>
         <div class="markazor-header-actions">
-            <span class="markazor-status-pill @ReadyClass">@ReadyText</span>
+            <span class="markazor-status-pill @ReadyClass" role="status">@ReadyText</span>
             <div class="markazor-actions">
-                <button type="button" @onclick="ReloadAsync" disabled="@isBusy">Refresh</button>
+                <button type="button" @onclick="ReloadAsync" disabled="@isBusy">@(isLoading ? "Refreshing..." : "Refresh")</button>
                 <button type="button" @onclick="OpenSetup" disabled="@isBusy">Setup</button>
             </div>
         </div>
@@ -45,7 +45,7 @@
                 }
                 else
                 {
-                    <button type="button" @onclick="AuthorizeAsync" disabled="@(!CanAuthorize)">Authorize GitHub</button>
+                    <button type="button" @onclick="AuthorizeAsync" disabled="@(!CanAuthorize)">@(isBusy && !isLoading ? "Opening GitHub..." : "Authorize GitHub")</button>
                 }
             </div>
 
@@ -146,7 +146,7 @@
             </div>
 
             <div class="markazor-actions">
-                <button type="button" @onclick="SaveSettingsAsync" disabled="@(!CanSaveSettings)">Save Settings</button>
+                <button type="button" @onclick="SaveSettingsAsync" disabled="@(!CanSaveSettings)">@(isBusy && !isLoading ? "Saving..." : "Save Settings")</button>
                 @if (settingsSaved)
                 {
                     <button type="button" @onclick="OpenSetup" disabled="@isBusy">Check setup</button>
@@ -161,7 +161,7 @@
 
             @if (!string.IsNullOrWhiteSpace(settingsMessage))
             {
-                <p class="@SettingsMessageClass">@settingsMessage</p>
+                <p class="@SettingsMessageClass" role="status">@settingsMessage</p>
             }
         </section>
 
@@ -239,13 +239,14 @@
     private string AuthText => Session.IsAuthenticated ? "Authorized" : isLocalPreview ? "Local preview" : "Signed out";
 
     private string ReadyText => isLoading ? "Checking..."
+        : isBusy ? IsWorkspaceVisible ? "Saving settings..." : "Opening GitHub..."
         : !string.IsNullOrWhiteSpace(errorMessage) ? "Unavailable"
         : isLocalPreview ? "Local preview" : !IsWorkspaceVisible ? "Authorization required"
         : !MarkazorSetupReadiness.HasRepositoryConfiguration(status)
         ? (settingsSaved ? "Waiting for deployment" : "Add site details")
         : diagnostics is null ? "Not checked" : diagnostics.Ready ? "Ready" : "Needs attention";
 
-    private string ReadyClass => !isLoading && string.IsNullOrWhiteSpace(errorMessage)
+    private string ReadyClass => !isBusy && !isLoading && string.IsNullOrWhiteSpace(errorMessage)
         && IsWorkspaceVisible && diagnostics?.Ready == true ? "is-ready" : "is-waiting";
 
     private string DiagnosticsText => diagnostics is null ? "Not checked" : diagnostics.Ready ? "Passed" : "Needs attention";
@@ -410,6 +411,11 @@
 
     private async Task ReloadAsync()
     {
+        if (isBusy)
+        {
+            return;
+        }
+
         isBusy = true;
         isLoading = true;
         errorMessage = null;
@@ -450,21 +456,17 @@
 
     private async Task SaveSettingsAsync()
     {
+        if (!CanSaveSettings)
+        {
+            return;
+        }
+
         isBusy = true;
         errorMessage = null;
         settingsMessage = null;
 
         try
         {
-            string? validationError = settingsForm.Validate();
-            if (!string.IsNullOrWhiteSpace(validationError))
-            {
-                settingsMessageIsSuccess = false;
-                settingsMessage = validationError;
-
-                return;
-            }
-
             MarkazorSettingsSyncResult result =
                 await SettingsSync.SaveAsync(settingsForm.ToSettings(), selectedSiteIcon).ConfigureAwait(false);
 
@@ -492,6 +494,11 @@
 
     private async Task AuthorizeAsync()
     {
+        if (!CanAuthorize)
+        {
+            return;
+        }
+
         isBusy = true;
         errorMessage = null;
 
@@ -508,12 +515,7 @@
             Uri authorizationUrl = (await Session.StartGitHubAuthorizationAsync(request).ConfigureAwait(false)).AuthorizationUrl;
             Navigation.NavigateTo(authorizationUrl.ToString(), forceLoad: true);
         }
-        catch (HttpRequestException ex)
-        {
-            errorMessage = ex.Message;
-            isBusy = false;
-        }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
         {
             errorMessage = ex.Message;
             isBusy = false;
