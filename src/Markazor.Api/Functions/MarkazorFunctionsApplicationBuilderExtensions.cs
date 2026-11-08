@@ -14,7 +14,6 @@ public static class MarkazorFunctionsApplicationBuilderExtensions
 
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton<HttpClient>();
-        builder.Services.AddSingleton<MarkazorFunctionsEndpointService>();
 
         return builder;
     }

@@ -5,6 +5,7 @@ using Markazor.Api.Setup;
 using Markazor.Core.Auth;
 using Markazor.Core.Serialization;
 using Markazor.Core.Setup;
+using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 
 namespace Markazor.Api.Functions;
@@ -13,7 +14,8 @@ public sealed class MarkazorFunctionsEndpointService(HttpClient httpClient, Mark
 {
     private const string AuthCookiePath = "/api/auth/github";
 
-    public HttpResponseData StartGitHubAuth(HttpRequestData request)
+    [Function("GitHubAuthStart")]
+    public HttpResponseData StartGitHubAuth([HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "auth/github/start")] HttpRequestData request)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -39,8 +41,9 @@ public sealed class MarkazorFunctionsEndpointService(HttpClient httpClient, Mark
         }
     }
 
+    [Function("GitHubAuthCallback")]
     public async Task<HttpResponseData> CompleteGitHubAuthAsync(
-        HttpRequestData request,
+        [HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "auth/github/callback")] HttpRequestData request,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -78,7 +81,10 @@ public sealed class MarkazorFunctionsEndpointService(HttpClient httpClient, Mark
         }
     }
 
-    public async Task<HttpResponseData> RefreshGitHubAuthAsync(HttpRequestData request, CancellationToken cancellationToken = default)
+    [Function("GitHubAuthRefresh")]
+    public async Task<HttpResponseData> RefreshGitHubAuthAsync(
+        [HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "auth/github/refresh")] HttpRequestData request,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -107,7 +113,8 @@ public sealed class MarkazorFunctionsEndpointService(HttpClient httpClient, Mark
         }
     }
 
-    public HttpResponseData GetSetupStatus(HttpRequestData request)
+    [Function("SetupStatus")]
+    public HttpResponseData GetSetupStatus([HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "setup/status")] HttpRequestData request)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -198,9 +205,9 @@ public sealed class MarkazorFunctionsEndpointService(HttpClient httpClient, Mark
         }
 
         string scheme = ReadForwardedHeader(request, "X-Forwarded-Proto") ?? request.Url.Scheme;
-        string host = ReadForwardedHeader(request, "X-Forwarded-Host") ?? request.Url.Authority;
+        string authority = ReadForwardedHeader(request, "X-Forwarded-Host") ?? request.Url.Authority;
 
-        return new UriBuilder(scheme, host).Uri;
+        return new Uri($"{scheme}://{authority}", UriKind.Absolute);
     }
 
     private static string? ReadForwardedHeader(HttpRequestData request, string name)

@@ -10,9 +10,13 @@ public sealed class TemplateContractTests
     [Theory]
     [InlineData("Web", "Markazor", "Markazor.Themes")]
     [InlineData("Functions", "Markazor.Api")]
-    public void ProjectsDeclareNet10AndTheirOwnPackageDependencies(string project, params string[] expectedPackages)
+    public void ProjectsUseMinimalNet10ScaffoldingAndDeclareTheirDependencies(string project, params string[] expectedPackages)
     {
-        XDocument document = XDocument.Load(Path.Combine(TemplateRoot, "src", $"MarkazorSite.{project}", $"MarkazorSite.{project}.csproj"));
+        string directory = Path.Combine(TemplateRoot, "src", $"MarkazorSite.{project}");
+        string projectFile = $"MarkazorSite.{project}.csproj";
+        Assert.Equal([projectFile, "Program.cs"], Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(directory, path)).Order(StringComparer.Ordinal));
+        XDocument document = XDocument.Load(Path.Combine(directory, projectFile));
         Assert.Equal("net10.0", Assert.Single(document.Descendants("TargetFramework")).Value);
         XElement[] references = document.Descendants("PackageReference")
             .Where(static reference => reference.Attribute("Include")!.Value.StartsWith("Markazor", StringComparison.Ordinal)).ToArray();
@@ -27,10 +31,6 @@ public sealed class TemplateContractTests
         string[] absent =
         [
             "global.json", "NuGet.config", "README.md", ".gitignore", "public", "content", "posts", "drafts", "assets",
-            "src/MarkazorSite.Web/wwwroot", "src/MarkazorSite.Web/staticwebapp.config.json",
-            "src/MarkazorSite.Web/App.razor", "src/MarkazorSite.Web/App.razor.cs", "src/MarkazorSite.Web/_Imports.razor",
-            "src/MarkazorSite.Web/Pages", "src/MarkazorSite.Web/Layout",
-            "src/MarkazorSite.Functions/local.settings.json", "src/MarkazorSite.Functions/host.json",
         ];
         Assert.All(absent, path => Assert.False(Path.Exists(Path.Combine(TemplateRoot, path)), path));
         XDocument properties = XDocument.Load(Path.Combine(TemplateRoot, "Directory.Build.props"));
