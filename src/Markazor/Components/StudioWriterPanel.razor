@@ -19,6 +19,9 @@
 @{
     IReadOnlyList<MarkazorContentEntry> entries = EditorEntries;
     int draftCount = entries.Count(static entry => entry.IsDraft);
+    IReadOnlyList<MarkazorContentEntry> filteredEntries = FilterEntries(entries);
+    string[] visibleDraftSelection = GetVisibleDraftSelection(filteredEntries);
+    bool selectedDraftIsDirty = IsSelectedDraftDirty(visibleDraftSelection);
 }
 
 <NavigationLock ConfirmExternalNavigation="@IsDirty"
@@ -61,11 +64,17 @@
 
             @if (entries.Count > 0)
             {
-                <div class="markazor-sidebar-metrics" aria-label="Content summary">
-                    <span><strong>@entries.Count</strong> files</span>
-                    <span><strong>@draftCount</strong> drafts</span>
-                    <span><strong>@(entries.Count - draftCount)</strong> public</span>
+                <div class="markazor-sidebar-metrics" role="group" aria-label="Content summary">
+                    <button type="button" class="@FilterButtonClass(ContentFilter.All)" aria-pressed="@(contentFilter == ContentFilter.All)" @onclick="() => SetContentFilter(ContentFilter.All)"><strong>@entries.Count</strong> files</button>
+                    <button type="button" class="@FilterButtonClass(ContentFilter.Drafts)" aria-pressed="@(contentFilter == ContentFilter.Drafts)" @onclick="() => SetContentFilter(ContentFilter.Drafts)"><strong>@draftCount</strong> drafts</button>
+                    <button type="button" class="@FilterButtonClass(ContentFilter.Public)" aria-pressed="@(contentFilter == ContentFilter.Public)" @onclick="() => SetContentFilter(ContentFilter.Public)"><strong>@(entries.Count - draftCount)</strong> public</button>
                 </div>
+                <input type="search"
+                       class="markazor-content-search"
+                       aria-label="Filter articles"
+                       placeholder="Filter articles..."
+                       @bind="contentSearch"
+                       @bind:event="oninput" />
             }
 
             <details class="markazor-disclosure">
@@ -84,9 +93,9 @@
             </details>
 
             <div class="markazor-article-list" aria-busy="@(operation == WriterOperation.LoadingArticles ? "true" : "false")">
-                @foreach (MarkazorContentEntry entry in entries)
+                @foreach (MarkazorContentEntry entry in filteredEntries)
                 {
-                    <div class="@GetArticleRowClass(entry)">
+                    <div @key="entry.RelativePath" class="@GetArticleRowClass(draftCount > 0)">
                         @if (entry.IsDraft)
                         {
                             <input aria-label="@($"Select {entry.Title}")"
@@ -95,12 +104,20 @@
                                    @onchange="args => ToggleDraftSelection(entry.RelativePath, args)"
                                    disabled="@IsBusy" />
                         }
+                        else if (draftCount > 0)
+                        {
+                            <span class="markazor-article-gutter" aria-hidden="true"></span>
+                        }
                         <button class="@GetArticleButtonClass(entry)"
                                 type="button"
                                 @onclick="() => LoadArticleAsync(entry)"
                                 disabled="@IsBusy">
                             <span class="markazor-article-title-line">
                                 <span class="markazor-article-title">@entry.Title</span>
+                                @if (entry.IsDraft)
+                                {
+                                    <span class="markazor-draft-badge">Draft</span>
+                                }
                             </span>
                             <small>@entry.RelativePath</small>
                         </button>
@@ -114,18 +131,22 @@
                 {
                     <p class="markazor-muted">@EmptyContentText</p>
                 }
+                else if (filteredEntries.Count == 0)
+                {
+                    <p class="markazor-muted">No matching articles.</p>
+                }
             </div>
 
-            @if (selectedDraftPaths.Count > 0)
+            @if (visibleDraftSelection.Length > 0)
             {
                 <button class="markazor-publish-selected"
                         type="button"
                         @onclick="PublishSelectedAsync"
-                        disabled="@(!CanPublishSelected)">
-                    @(operation == WriterOperation.PublishingSelected ? "Publishing..." : $"Publish selected ({selectedDraftPaths.Count})")
+                        disabled="@(!CanWrite || selectedDraftIsDirty)">
+                    @(operation == WriterOperation.PublishingSelected ? "Publishing..." : $"Publish selected ({visibleDraftSelection.Length})")
                 </button>
             }
-            @if (SelectedDraftIsDirty)
+            @if (selectedDraftIsDirty)
             {
                 <p class="markazor-muted">Save the selected open draft before batch publishing.</p>
             }
@@ -148,7 +169,7 @@
                             <span>@WordCount words</span>
                         </div>
                         <div class="markazor-actions markazor-document-actions">
-                            <button type="button" @onclick="SaveAsync" disabled="@(!CanSave)">@(operation == WriterOperation.Saving ? "Saving..." : "Save")</button>
+                            <button class="@(IsDirty && CanSave ? "markazor-action-dirty" : null)" type="button" @onclick="SaveAsync" disabled="@(!CanSave)">@(operation == WriterOperation.Saving ? "Saving..." : "Save")</button>
                             <button class="markazor-action-danger" type="button" @onclick="DeleteAsync" disabled="@(!CanDelete)">@DeleteText</button>
                             <button class="markazor-action-primary" type="button" @onclick="PublishAsync" disabled="@(!CanPublish)">@(operation == WriterOperation.Publishing ? "Publishing..." : "Publish")</button>
                         </div>
@@ -163,7 +184,7 @@
             else
             {
                 <details class="markazor-disclosure markazor-document-details">
-                    <summary>Document details</summary>
+                    <summary>Document details @if (!string.IsNullOrWhiteSpace(DocumentDetailsSummary)) { <small>@DocumentDetailsSummary</small> }</summary>
                     <section class="markazor-metadata-toolbar" aria-label="Document metadata">
                         <div class="markazor-metadata-primary">
                             <label class="markazor-field markazor-title-field">
@@ -276,6 +297,8 @@
     private bool isNewDocument;
     private bool isSuccessMessage;
     private bool isLocalPreview;
+    private ContentFilter contentFilter;
+    private string contentSearch = string.Empty;
     private string newDraftTitle = "New Draft";
     private string newDraftTimestamp = CreateDraftTimestamp(DateTimeOffset.Now);
     private string newDraftSlug = string.Empty;
@@ -288,6 +311,27 @@
 
     private enum WriterOperation { None, LoadingArticles, OpeningArticle, CreatingDraft, Saving, Publishing, PublishingSelected, Deleting }
 
+    private enum ContentFilter { All, Drafts, Public }
+
+    private string DocumentDetailsSummary
+    {
+        get
+        {
+            List<string> parts = [metadata.IsDraft || IsDraftPath(documentPath) ? "Draft" : "Published"];
+            if (!string.IsNullOrWhiteSpace(metadata.Category))
+            {
+                parts.Add(metadata.Category.Trim());
+            }
+
+            if (metadata.PublishedAt > DateTime.UnixEpoch)
+            {
+                parts.Add(metadata.PublishedAt.ToString("MMM d, yyyy", CultureInfo.InvariantCulture));
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
+
     private bool IsBusy => operation != WriterOperation.None;
 
     private bool CanWrite => !isLocalPreview && !IsBusy && Session.IsAuthenticated && diagnostics?.Ready == true;
@@ -298,9 +342,7 @@
 
     private bool CanPublish => CanSave && IsDraftPath(documentPath);
 
-    private bool CanPublishSelected => CanWrite && selectedDraftPaths.Count > 0 && !SelectedDraftIsDirty;
-
-    private bool SelectedDraftIsDirty => IsDirty && selectedDraftPaths.Contains(documentPath);
+    private bool IsSelectedDraftDirty(string[] draftPaths) => Array.IndexOf(draftPaths, documentPath) >= 0 && IsDirty;
 
     private bool IsDirty => HasDocument && (isNewDocument
         || !string.Equals(BodyMarkdown, baseBodyMarkdown, StringComparison.Ordinal)
@@ -605,29 +647,33 @@
 
     private Task PublishSelectedAsync()
     {
-        if (!CanPublishSelected)
+        if (!CanWrite)
         {
             return Task.CompletedTask;
         }
 
+        string[] draftPaths = GetVisibleDraftSelection(FilterEntries(EditorEntries));
+        if (draftPaths.Length == 0 || IsSelectedDraftDirty(draftPaths))
+        {
+            return Task.CompletedTask;
+        }
+
+        Array.Sort(draftPaths, StringComparer.Ordinal);
         return RunOperationAsync(WriterOperation.PublishingSelected, async () =>
         {
             await FlushEditorAsync().ConfigureAwait(false);
-            if (SelectedDraftIsDirty)
+            if (IsSelectedDraftDirty(draftPaths))
             {
                 return;
             }
 
-            string[] orderedDraftPaths = [.. selectedDraftPaths.Order(StringComparer.Ordinal)];
-            int currentDraftIndex = Array.FindIndex(
-                orderedDraftPaths,
-                path => string.Equals(path, documentPath, StringComparison.Ordinal));
+            int currentDraftIndex = Array.IndexOf(draftPaths, documentPath);
             MarkazorBatchPublishResult result = await Editor.PublishDraftsAsync(
-                orderedDraftPaths).ConfigureAwait(false);
+                draftPaths).ConfigureAwait(false);
 
             if (result.Succeeded)
             {
-                selectedDraftPaths.Clear();
+                selectedDraftPaths.ExceptWith(draftPaths);
                 if (currentDraftIndex >= 0 && currentDraftIndex < result.PublishedDocuments.Count)
                 {
                     await ApplyDocumentAsync(result.PublishedDocuments[currentDraftIndex], isNew: false).ConfigureAwait(false);
@@ -1030,15 +1076,46 @@
         return entry.IsDraft ? $"{cssClass} is-draft" : cssClass;
     }
 
-    private static string GetArticleRowClass(MarkazorContentEntry entry)
+    private static string GetArticleRowClass(bool hasSelectableDrafts)
     {
-        return entry.IsDraft ? "markazor-article-row is-selectable" : "markazor-article-row";
+        return hasSelectableDrafts ? "markazor-article-row is-selectable" : "markazor-article-row";
+    }
+
+    private string FilterButtonClass(ContentFilter filter) => contentFilter == filter ? "is-active" : string.Empty;
+
+    private void SetContentFilter(ContentFilter filter) => contentFilter = filter;
+
+    private IReadOnlyList<MarkazorContentEntry> FilterEntries(IReadOnlyList<MarkazorContentEntry> entries)
+    {
+        string query = contentSearch.Trim();
+        if (contentFilter == ContentFilter.All && query.Length == 0)
+        {
+            return entries;
+        }
+
+        return entries.Where(entry =>
+                (contentFilter switch
+                {
+                    ContentFilter.Drafts => entry.IsDraft,
+                    ContentFilter.Public => !entry.IsDraft,
+                    _ => true,
+                })
+                && (query.Length == 0
+                    || entry.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || entry.RelativePath.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
     }
 
     private bool IsSelected(string path)
     {
         return selectedDraftPaths.Contains(path);
     }
+
+    private string[] GetVisibleDraftSelection(IReadOnlyList<MarkazorContentEntry> visibleEntries) =>
+        selectedDraftPaths.Count == 0
+            ? []
+            : [.. visibleEntries.Where(entry => entry.IsDraft && IsSelected(entry.RelativePath))
+                .Select(static entry => entry.RelativePath)];
 
     private void ToggleDraftSelection(string path, ChangeEventArgs args)
     {

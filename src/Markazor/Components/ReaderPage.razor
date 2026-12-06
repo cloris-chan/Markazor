@@ -28,8 +28,13 @@ else if (Kind == MarkazorReaderPageKind.Post)
 }
 else
 {
+    string? headingSubtitle = HeadingSubtitle;
     <section class="reader-page-heading">
         <h1>@Title</h1>
+        @if (!string.IsNullOrEmpty(headingSubtitle))
+        {
+            <p class="reader-page-subtitle">@headingSubtitle</p>
+        }
         @if (!string.IsNullOrEmpty(Value) && Kind is MarkazorReaderPageKind.Tags or MarkazorReaderPageKind.Categories)
         {
             <a href="@(Kind == MarkazorReaderPageKind.Tags ? "/tags" : "/categories")">View all @(Kind == MarkazorReaderPageKind.Tags ? "tags" : "categories")</a>
@@ -42,11 +47,18 @@ else
             @foreach (MarkazorArchiveGroup group in Reader.GetArchive())
             {
                 <section>
-                    <h2>@(new DateTime(group.Year, group.Month, 1).ToString("Y", CultureInfo.InvariantCulture))</h2>
+                    <h2>@(new DateTime(group.Year, group.Month, 1).ToString("MMMM yyyy", CultureInfo.InvariantCulture))</h2>
                     <ol>
                         @foreach (ArticleMeta entry in group.Articles)
                         {
-                            <li><time datetime="@entry.PublishedAtUtc.ToString("O", CultureInfo.InvariantCulture)">@entry.PublishedAtUtc.ToString("dd", CultureInfo.InvariantCulture)</time><a href="@entry.Route">@entry.Title</a></li>
+                            <li>
+                                <time datetime="@entry.PublishedAtUtc.ToString("O", CultureInfo.InvariantCulture)">@entry.PublishedAtUtc.ToString("dd", CultureInfo.InvariantCulture)</time>
+                                <a href="@entry.Route">@entry.Title</a>
+                                @if (!string.IsNullOrWhiteSpace(entry.Category))
+                                {
+                                    <span class="reader-archive-category">@entry.Category</span>
+                                }
+                            </li>
                         }
                     </ol>
                 </section>
@@ -103,6 +115,27 @@ else
         MarkazorReaderPageKind.Archive => "Published articles grouped by month.",
         _ => Reader.Site.Description,
     };
+
+    private string? HeadingSubtitle => Kind switch
+    {
+        MarkazorReaderPageKind.Posts => FormatCount(articlePage.TotalItems, "published article", "published articles"),
+        MarkazorReaderPageKind.Categories when string.IsNullOrEmpty(Value) => FormatCount(Reader.GetCategories().Count, "category", "categories"),
+        MarkazorReaderPageKind.Categories => FormatCount(articlePage.TotalItems, "article", "articles"),
+        MarkazorReaderPageKind.Tags when string.IsNullOrEmpty(Value) => FormatCount(Reader.GetTags().Count, "tag", "tags"),
+        MarkazorReaderPageKind.Tags => FormatCount(articlePage.TotalItems, "article", "articles"),
+        MarkazorReaderPageKind.Archive => FormatArchiveSubtitle(),
+        _ => null,
+    };
+
+    private string FormatArchiveSubtitle()
+    {
+        IReadOnlyList<MarkazorArchiveGroup> groups = Reader.GetArchive();
+        int totalArticles = groups.Sum(static group => group.Articles.Count);
+        return $"{FormatCount(totalArticles, "article", "articles")} across {FormatCount(groups.Count, "month", "months")}";
+    }
+
+    private static string FormatCount(int count, string singular, string plural) =>
+        $"{count.ToString(CultureInfo.InvariantCulture)} {(count == 1 ? singular : plural)}";
 
     protected override async Task OnParametersSetAsync()
     {

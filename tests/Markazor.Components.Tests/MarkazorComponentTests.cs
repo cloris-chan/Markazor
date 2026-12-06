@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Bunit;
 using Markazor.Client;
 using Markazor.Content;
@@ -95,6 +96,9 @@ public sealed class MarkazorComponentTests
         Assert.Contains(options.Site.Name, component.Find("h1").TextContent, StringComparison.Ordinal);
         Assert.Equal(options.Site.Description, component.Find(".reader-intro-description").TextContent);
         Assert.Equal("03", component.Find(".reader-colophon-index a[href='/posts'] small").TextContent);
+        Assert.Equal("00", component.Find(".reader-colophon-index a[href='/categories'] small").TextContent);
+        Assert.Equal("00", component.Find(".reader-colophon-index a[href='/tags'] small").TextContent);
+        Assert.Equal("01", component.Find(".reader-colophon-index a[href='/archive'] small").TextContent);
         Assert.Single(component.FindAll(".markazor-reader-card"));
         Assert.Equal("/posts/second", component.Find(".markazor-reader-card h2 a").GetAttribute("href"));
         Assert.DoesNotContain("Private draft", component.Markup, StringComparison.Ordinal);
@@ -342,6 +346,32 @@ public sealed class MarkazorComponentTests
         component.Find("input[aria-label='Find text']").KeyDown("Escape");
         Assert.Empty(component.FindAll(".markazor-editor-search"));
         Assert.Equal(string.Empty, module.Invocations["search"][^1].Arguments[1]);
+    }
+
+    [Fact]
+    public async Task MarkdownEditorClearsSearchResultWhenArticleTextChanges()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        var module = context.JSInterop.SetupModule("./_content/Markazor/markazor-markdown-editor.js");
+        using JsonDocument initialResult = JsonDocument.Parse("""{"count":0,"index":-1}""");
+        using JsonDocument updatedResult = JsonDocument.Parse("""{"count":1,"index":0}""");
+        module.Setup<JsonElement>("search", invocation => invocation.Arguments[2] is null).SetResult(initialResult.RootElement);
+        module.Setup<JsonElement>("search", invocation => invocation.Arguments[2] is "next").SetResult(updatedResult.RootElement);
+        IRenderedComponent<MarkazorMarkdownEditor> component = context.Render<MarkazorMarkdownEditor>(parameters => parameters
+            .Add(static editor => editor.Value, "Original text"));
+
+        await component.Find(".markazor-editor-find").ClickAsync(new());
+        await component.Find("input[aria-label='Find text']").InputAsync(new() { Value = "Word" });
+        Assert.Equal("No matches", component.Find(".markazor-editor-search-count").TextContent);
+
+        await component.InvokeAsync(() => component.Instance.NotifyEditorChanged("Original text with Word"));
+        Assert.Empty(component.FindAll(".markazor-editor-search-count"));
+        Assert.Equal("Word", component.Find("input[aria-label='Find text']").GetAttribute("value"));
+        Assert.Empty(module.Invocations["setValue"]);
+
+        await component.Find("button[aria-label='Next match']").ClickAsync(new());
+        Assert.Equal("1 / 1", component.Find(".markazor-editor-search-count").TextContent);
     }
 
     [Fact]
@@ -1127,6 +1157,134 @@ public sealed class MarkazorComponentTests
         });
     }
 
+    [Fact]
+    public void EditorFiltersAndSearchesContentSidebarEntries()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        FakeSession session = new();
+        FakeCatalog catalog = new(
+        [
+            ContentEntry("drafts/alpha.md", "Alpha Draft", isDraft: true, sha: "d1"),
+            ContentEntry("posts/beta.md", "Beta Post", isDraft: false, sha: "p1"),
+        ]);
+        FakeEditor editor = new();
+        context.Services.AddSingleton<IMarkazorClientSession>(session);
+        context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
+            new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
+        context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
+        context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorEditorService>(editor);
+
+        IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
+
+        component.WaitForAssertion(() =>
+            Assert.Equal(2, component.FindAll(".markazor-article-row").Count));
+
+        component.FindAll(".markazor-sidebar-metrics button")
+            .Single(button => button.TextContent.Contains("drafts", StringComparison.Ordinal))
+            .Click();
+        Assert.Single(component.FindAll(".markazor-article-row"));
+        Assert.Contains("Alpha Draft", component.Find(".markazor-article-list").TextContent, StringComparison.Ordinal);
+
+        component.FindAll(".markazor-sidebar-metrics button")
+            .Single(button => button.TextContent.Contains("public", StringComparison.Ordinal))
+            .Click();
+        Assert.Single(component.FindAll(".markazor-article-row"));
+        Assert.Contains("Beta Post", component.Find(".markazor-article-list").TextContent, StringComparison.Ordinal);
+
+        component.FindAll(".markazor-sidebar-metrics button")
+            .Single(button => button.TextContent.Contains("files", StringComparison.Ordinal))
+            .Click();
+        component.Find(".markazor-content-search").Input("nomatch");
+        Assert.Empty(component.FindAll(".markazor-article-row"));
+        Assert.Contains("No matching articles.", component.Find(".markazor-article-list").TextContent, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EditorBatchPublishesOnlyVisibleSelectedDrafts()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        FakeSession session = new();
+        MarkazorContentEntry alphaDraft = ContentEntry("drafts/alpha.md", "Alpha Draft", isDraft: true, sha: "d1");
+        MarkazorContentEntry betaDraft = ContentEntry("drafts/beta.md", "Beta Draft", isDraft: true, sha: "d2");
+        MarkazorContentEntry existingPost = ContentEntry("posts/first.md", "First Post", isDraft: false, sha: "p1");
+        FakeCatalog catalog = new([alphaDraft, betaDraft, existingPost]);
+        FakeEditor editor = new()
+        {
+            BatchPublishResult = new(
+                true,
+                [new MarkazorEditorDocument("posts/beta.md", "# Beta", "p2")],
+                "batch-sha",
+                null),
+        };
+        context.Services.AddSingleton<IMarkazorClientSession>(session);
+        context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
+            new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
+        context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
+        context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorEditorService>(editor);
+
+        IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
+        component.WaitForAssertion(() => Assert.Contains(
+            "drafts/alpha.md", component.Find(".markazor-document-title").TextContent, StringComparison.Ordinal));
+
+        component.Find("input[aria-label='Select Alpha Draft']").Change(true);
+        component.Find("input[aria-label='Select Beta Draft']").Change(true);
+        component.Find(".markazor-editor-textarea").Input("Unsaved alpha");
+        Assert.True(component.Find(".markazor-publish-selected").HasAttribute("disabled"));
+
+        component.FindAll(".markazor-sidebar-metrics button")
+            .Single(button => button.TextContent.Contains("public", StringComparison.Ordinal))
+            .Click();
+        Assert.Empty(component.FindAll(".markazor-publish-selected"));
+
+        component.FindAll(".markazor-sidebar-metrics button")
+            .Single(button => button.TextContent.Contains("drafts", StringComparison.Ordinal))
+            .Click();
+        component.Find(".markazor-content-search").Input("beta");
+        Assert.Equal("Publish selected (1)", component.Find(".markazor-publish-selected").TextContent.Trim());
+
+        catalog.EnqueueRefresh([alphaDraft, existingPost, ContentEntry("posts/beta.md", "Beta", isDraft: false, sha: "p2")]);
+        component.Find(".markazor-publish-selected").Click();
+
+        Assert.Equal("drafts/beta.md", Assert.Single(editor.LastBatchPublishedPaths));
+        component.Find(".markazor-content-search").Input(string.Empty);
+        Assert.True(component.Find("input[aria-label='Select Alpha Draft']").HasAttribute("checked"));
+        Assert.Equal("Unsaved alpha", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+    }
+
+    [Fact]
+    public void SetupProgressStepperTracksCurrentAndCompletedSteps()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        FakeSession session = CreateUnconfiguredSession();
+        session.SetupStatus = session.SetupStatus! with
+        {
+            MissingSettings = ["GITHUB_APP_CLIENT_SECRET", "repository.owner", "repository.name"],
+        };
+        context.Services.AddSingleton<IMarkazorClientSession>(session);
+        context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
+            new FakeDiagnosticsService(CreateDiagnostics(ready: false, canPush: false)));
+
+        IRenderedComponent<SetupPage> component = context.Render<SetupPage>();
+
+        component.WaitForAssertion(() =>
+        {
+            IReadOnlyList<AngleSharp.Dom.IElement> steps = component.FindAll(".markazor-setup-progress li");
+            Assert.Equal(4, steps.Count);
+            Assert.Contains("is-current", steps[0].GetAttribute("class"), StringComparison.Ordinal);
+            Assert.Contains("is-pending", steps[1].GetAttribute("class"), StringComparison.Ordinal);
+        });
+
+        SetInput(component, "GitHub App Client ID", "client-123");
+        IReadOnlyList<AngleSharp.Dom.IElement> updatedSteps = component.FindAll(".markazor-setup-progress li");
+        Assert.Contains("is-complete", updatedSteps[0].GetAttribute("class"), StringComparison.Ordinal);
+        Assert.Contains("is-current", updatedSteps[1].GetAttribute("class"), StringComparison.Ordinal);
+    }
+
     private static MarkazorRepositoryDiagnostics CreateDiagnostics(bool ready, bool canPush)
     {
         return new MarkazorRepositoryDiagnostics(
@@ -1422,6 +1580,8 @@ public sealed class MarkazorComponentTests
 
         public Task<MarkazorEditorOperationResult<MarkazorEditorDocument>>? PublishTask { get; init; }
 
+        public MarkazorBatchPublishResult? BatchPublishResult { get; init; }
+
         public bool SaveSucceeds { get; init; }
 
         public string? LastSavedPath { get; private set; }
@@ -1440,6 +1600,8 @@ public sealed class MarkazorComponentTests
 
         public IReadOnlyList<MarkazorEditorAsset>? LastPublishedAssets { get; private set; }
         public int PublishCount { get; private set; }
+
+        public IReadOnlyList<string> LastBatchPublishedPaths { get; private set; } = [];
 
         public Task<MarkazorEditorOperationResult<MarkazorEditorDocument>> LoadAsync(
             string path,
@@ -1525,7 +1687,8 @@ public sealed class MarkazorComponentTests
             IReadOnlyList<string> draftPaths,
             CancellationToken cancellationToken = default)
         {
-            throw new NotSupportedException();
+            LastBatchPublishedPaths = draftPaths;
+            return Task.FromResult(BatchPublishResult ?? throw new NotSupportedException());
         }
     }
 

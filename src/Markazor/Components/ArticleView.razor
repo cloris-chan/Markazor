@@ -46,22 +46,25 @@
         <div class="markazor-markdown-body"><MarkdownBody Content="Content" /></div>
     }
 
-    <nav class="markazor-article-navigation" aria-label="Adjacent articles">
-        @if (Navigation.PreviousArticle is not null)
-        {
-            <a class="markazor-article-navigation-previous" rel="prev" href="@Navigation.PreviousArticle.Route">
-                <span>Previous</span>
-                @Navigation.PreviousArticle.Title
-            </a>
-        }
-        @if (Navigation.NextArticle is not null)
-        {
-            <a class="markazor-article-navigation-next" rel="next" href="@Navigation.NextArticle.Route">
-                <span>Next</span>
-                @Navigation.NextArticle.Title
-            </a>
-        }
-    </nav>
+    @if (Navigation.PreviousArticle is not null || Navigation.NextArticle is not null)
+    {
+        <nav class="markazor-article-navigation" aria-label="Adjacent articles">
+            @if (Navigation.PreviousArticle is not null)
+            {
+                <a class="markazor-article-navigation-previous" rel="prev" href="@Navigation.PreviousArticle.Route">
+                    <span>Previous</span>
+                    @Navigation.PreviousArticle.Title
+                </a>
+            }
+            @if (Navigation.NextArticle is not null)
+            {
+                <a class="markazor-article-navigation-next" rel="next" href="@Navigation.NextArticle.Route">
+                    <span>Next</span>
+                    @Navigation.NextArticle.Title
+                </a>
+            }
+        </nav>
+    }
 </article>
 
 @code {

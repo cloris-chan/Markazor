@@ -1,8 +1,21 @@
 import { waitForUpdate, activateUpdate } from "../wwwroot/markazor-pwa.js";
 
 const codeBlocks = new WeakSet();
+const observedTables = new WeakSet();
 const observedHeadings = new WeakSet();
 const menuLabels = new WeakMap();
+const copyTimers = new WeakMap();
+
+const tableObserver = new ResizeObserver(entries => {
+  for (const { target } of entries) {
+    const tableScroll = target.closest(".markazor-table-scroll");
+    const hint = tableScroll?.nextElementSibling;
+    if (hint?.classList.contains("markazor-table-hint")) {
+      hint.hidden = tableScroll.scrollWidth <= tableScroll.clientWidth + 1;
+    }
+  }
+});
+
 const sectionObserver = new IntersectionObserver(entries => {
   const visible = entries.filter(entry => entry.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
   if (!visible.length) return;
@@ -13,11 +26,61 @@ const sectionObserver = new IntersectionObserver(entries => {
   }
 }, { rootMargin: "-5% 0px -65% 0px" });
 
+let progressBar = null;
+let progressFrame = 0;
+
+function updateProgress() {
+  progressFrame = 0;
+  const article = document.querySelector(".markazor-reader-article");
+  if (!article) {
+    if (progressBar) {
+      progressBar.remove();
+      progressBar = null;
+    }
+    return;
+  }
+
+  if (!progressBar || !progressBar.isConnected) {
+    progressBar = document.createElement("div");
+    progressBar.className = "markazor-read-progress";
+    progressBar.setAttribute("aria-hidden", "true");
+    document.body.prepend(progressBar);
+  }
+
+  const { scrollHeight, clientHeight } = document.scrollingElement;
+  const articleTop = article.getBoundingClientRect().top + window.scrollY;
+  const end = Math.min(
+    articleTop + Math.max(1, article.offsetHeight - clientHeight * 0.75),
+    scrollHeight - clientHeight
+  );
+  const start = articleTop < end ? articleTop : 0;
+  const ratio = Math.min(1, Math.max(0, (window.scrollY - start) / Math.max(1, end - start)));
+  progressBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+}
+
+function scheduleProgress() {
+  if (!progressFrame) {
+    progressFrame = requestAnimationFrame(updateProgress);
+  }
+}
+
+window.addEventListener("scroll", scheduleProgress, { passive: true });
+window.addEventListener("resize", scheduleProgress, { passive: true });
+
 function enhance(root = document) {
   for (const code of root.querySelectorAll(".markazor-prose pre > code")) {
     if (codeBlocks.has(code)) continue;
     codeBlocks.add(code);
     const pre = code.parentElement;
+    if (pre.parentElement?.classList.contains("markazor-code-frame")) continue;
+    const language = [...code.classList].find(name => name.startsWith("language-"))?.slice(9) || "text";
+    const frame = document.createElement("div");
+    frame.className = "markazor-code-frame";
+    const bar = document.createElement("div");
+    bar.className = "markazor-code-bar";
+    const label = document.createElement("span");
+    label.className = "markazor-code-lang";
+    label.textContent = language;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "markazor-code-copy";
@@ -25,25 +88,49 @@ function enhance(root = document) {
     button.textContent = "Copy";
     button.setAttribute("aria-label", "Copy code");
     button.setAttribute("aria-live", "polite");
-    pre.append(button);
+    pre.replaceWith(frame);
+    bar.append(label, button);
+    frame.append(bar, pre);
+  }
+  for (const table of root.querySelectorAll(".markazor-table-scroll > table")) {
+    const tableScroll = table.parentElement;
+    if (observedTables.has(tableScroll)) continue;
+    observedTables.add(tableScroll);
+    const hint = document.createElement("p");
+    hint.className = "markazor-table-hint";
+    hint.textContent = "Scroll sideways for more columns";
+    hint.hidden = tableScroll.scrollWidth <= tableScroll.clientWidth + 1;
+    tableScroll.after(hint);
+    tableObserver.observe(tableScroll);
+    tableObserver.observe(table);
   }
   for (const heading of root.querySelectorAll(".markazor-prose h2[id], .markazor-prose h3[id]")) {
     if (observedHeadings.has(heading)) continue;
     observedHeadings.add(heading);
     sectionObserver.observe(heading);
   }
+  updateProgress();
 }
 
 document.addEventListener("click", async event => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const button = event.target.closest?.("button[data-mk-copy]");
   if (button) {
+    const code = (button.closest(".markazor-code-frame") ?? button.parentElement)?.querySelector("code");
+    if (!code) return;
+    clearTimeout(copyTimers.get(button));
     try {
-      await navigator.clipboard.writeText(button.parentElement.querySelector("code").textContent);
+      await navigator.clipboard.writeText(code.textContent);
       button.textContent = "Copied";
+      button.classList.add("is-copied");
     } catch {
       button.textContent = "Select text to copy";
+      button.classList.remove("is-copied");
     }
+    copyTimers.set(button, setTimeout(() => {
+      button.textContent = "Copy";
+      button.classList.remove("is-copied");
+    }, 1800));
     return;
   }
   const toggle = document.documentElement.hasAttribute("data-markazor-static") && event.target.closest?.(".site-menu-toggle");
@@ -87,8 +174,9 @@ const mutationObserver = new MutationObserver(records => {
   for (const record of records) {
     for (const removed of record.removedNodes) {
       if (removed.nodeType !== Node.ELEMENT_NODE) continue;
-      for (const element of [removed, ...removed.querySelectorAll("h2[id], h3[id]")]) {
+      for (const element of [removed, ...removed.querySelectorAll(".markazor-table-scroll, .markazor-table-scroll > table, h2[id], h3[id]")]) {
         if (!element.isConnected) {
+          tableObserver.unobserve(element);
           sectionObserver.unobserve(element);
         }
       }

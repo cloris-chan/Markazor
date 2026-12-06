@@ -45,7 +45,14 @@
 
     @if (status is not null)
     {
-        <section id="setup-app" class="markazor-panel markazor-setup-step" aria-labelledby="setup-app-title">
+        <ol class="markazor-setup-progress" aria-label="Setup steps">
+            <li class="@StepClass(1, HasEffectiveClientId)"><a href="#setup-app"><span>1</span> GitHub App</a></li>
+            <li class="@StepClass(2, HasClientSecret)"><a href="#setup-secret"><span>2</span> Azure Secret</a></li>
+            <li class="@StepClass(3, Session.IsAuthenticated)"><a href="#setup-authorize"><span>3</span> Repository</a></li>
+            <li class="@StepClass(4, CanOpenWrite)"><a href="#setup-settings"><span>4</span> Settings</a></li>
+        </ol>
+
+        <section id="setup-app" class="markazor-panel markazor-setup-step @StepClass(1, HasEffectiveClientId)" aria-labelledby="setup-app-title">
             <div class="markazor-section-header">
                 <h2 id="setup-app-title"><span class="markazor-setup-number">1</span> Create a GitHub App</h2>
                 <span class="markazor-status-pill @(HasEffectiveClientId ? "is-ready" : "is-waiting")">@(HasEffectiveClientId ? "Client ID added" : "Client ID needed")</span>
@@ -97,7 +104,7 @@
             </details>
         </section>
 
-        <section id="setup-secret" class="markazor-panel markazor-setup-step" aria-labelledby="setup-secret-title">
+        <section id="setup-secret" class="markazor-panel markazor-setup-step @StepClass(2, HasClientSecret)" aria-labelledby="setup-secret-title">
             <div class="markazor-section-header">
                 <h2 id="setup-secret-title"><span class="markazor-setup-number">2</span> Add the secret to Azure</h2>
                 <span class="markazor-status-pill @(HasClientSecret ? "is-ready" : "is-waiting")">@(HasClientSecret ? "Secret found" : "Secret needed")</span>
@@ -132,7 +139,7 @@
             </details>
         </section>
 
-        <section id="setup-authorize" class="markazor-panel markazor-setup-step" aria-labelledby="setup-authorize-title">
+        <section id="setup-authorize" class="markazor-panel markazor-setup-step @StepClass(3, Session.IsAuthenticated)" aria-labelledby="setup-authorize-title">
             <div class="markazor-section-header">
                 <h2 id="setup-authorize-title"><span class="markazor-setup-number">3</span> Connect your repository</h2>
                 <span class="markazor-status-pill @(Session.IsAuthenticated ? "is-ready" : "is-waiting")">@(Session.IsAuthenticated ? "Signed in" : "Authorization needed")</span>
@@ -160,7 +167,7 @@
             </details>
         </section>
 
-        <section id="setup-settings" class="markazor-panel markazor-setup-step" aria-labelledby="setup-settings-title">
+        <section id="setup-settings" class="markazor-panel markazor-setup-step @StepClass(4, CanOpenWrite)" aria-labelledby="setup-settings-title">
             <div class="markazor-section-header">
                 <h2 id="setup-settings-title"><span class="markazor-setup-number">4</span> Save settings and start writing</h2>
                 <span class="markazor-status-pill @(CanOpenWrite ? "is-ready" : "is-waiting")">@(CanOpenWrite ? "Ready to write" : diagnostics is { Ready: false } ? "Check repository" : Session.IsAuthenticated ? "Save settings" : "After authorization")</span>
@@ -199,11 +206,11 @@
                 else
                 {
                     <dl class="markazor-kv">
-                        <dt>Repository access</dt><dd>@CheckText(diagnostics.RepositoryAccessible)</dd>
-                        <dt>Read permission</dt><dd>@CheckText(diagnostics.CanPull)</dd>
-                        <dt>Write permission</dt><dd>@CheckText(diagnostics.CanPush)</dd>
-                        <dt>Branch access</dt><dd>@CheckText(diagnostics.BranchAccessible)</dd>
-                        <dt>File listing</dt><dd>@CheckText(diagnostics.TreeReadable)</dd>
+                        <dt>Repository access</dt><dd><span class="@CheckClass(diagnostics.RepositoryAccessible)">@CheckText(diagnostics.RepositoryAccessible)</span></dd>
+                        <dt>Read permission</dt><dd><span class="@CheckClass(diagnostics.CanPull)">@CheckText(diagnostics.CanPull)</span></dd>
+                        <dt>Write permission</dt><dd><span class="@CheckClass(diagnostics.CanPush)">@CheckText(diagnostics.CanPush)</span></dd>
+                        <dt>Branch access</dt><dd><span class="@CheckClass(diagnostics.BranchAccessible)">@CheckText(diagnostics.BranchAccessible)</span></dd>
+                        <dt>File listing</dt><dd><span class="@CheckClass(diagnostics.TreeReadable)">@CheckText(diagnostics.TreeReadable)</span></dd>
                     </dl>
                     @foreach (string error in diagnostics.Errors)
                     {
@@ -474,6 +481,12 @@
     private static string Display(string? value) => string.IsNullOrWhiteSpace(value) ? "Not set" : value;
 
     private static string CheckText(bool value) => value ? "Passed" : "Failed";
+
+    private static string CheckClass(bool value) => value ? "markazor-check-badge is-passed" : "markazor-check-badge is-failed";
+
+    private string StepClass(int step, bool complete) => complete ? "is-complete"
+        : CurrentStep == step ? "is-current"
+        : "is-pending";
 
     public async ValueTask DisposeAsync()
     {

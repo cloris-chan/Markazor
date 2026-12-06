@@ -65,6 +65,10 @@
     {
         <div class="markazor-editor-search" role="search" aria-label="Find in article">
             <input type="search" aria-label="Find text" placeholder="Find in article" value="@searchText" @oninput="SearchChangedAsync" @onkeydown="SearchKeyDownAsync" @ref="searchInput" />
+            @if (searchMatch is { } match)
+            {
+                <span class="markazor-editor-search-count" role="status" aria-live="polite">@(match.Count == 0 ? "No matches" : $"{match.Index + 1} / {match.Count}")</span>
+            }
             <span class="markazor-editor-search-actions" role="group" aria-label="Search navigation">
                 <button type="button" title="Previous match (Shift+Enter)" aria-label="Previous match" @onclick='() => SearchAsync("previous")' disabled="@string.IsNullOrEmpty(searchText)"><MarkazorIcon Kind="MarkazorIconKind.ArrowUp" /></button>
                 <button type="button" title="Next match (Enter)" aria-label="Next match" @onclick='() => SearchAsync("next")' disabled="@string.IsNullOrEmpty(searchText)"><MarkazorIcon Kind="MarkazorIconKind.ArrowDown" /></button>
@@ -95,12 +99,15 @@
     private bool focusSearch;
     private IJSObjectReference? module;
     private bool initialized;
+    private bool editorParametersChanged;
     private bool isEditorReady;
     private bool editorUnavailable;
     private bool lastDisabled;
     private bool imageMenuOpen;
     private bool searchOpen;
     private string searchText = string.Empty;
+    private (int Count, int Index)? searchMatch;
+    private int searchRequest;
     private string? editorError;
     private Dictionary<string, string> lastImageSources = [];
     private string lastValue = string.Empty;
@@ -146,12 +153,18 @@
 
     protected override void OnParametersSet()
     {
+        editorParametersChanged = true;
         if (Disabled || (initialized && !string.Equals(DocumentKey, lastDocumentKey, StringComparison.Ordinal)))
         {
             imageMenuOpen = false;
             searchOpen = false;
             searchText = string.Empty;
+            InvalidateSearchResult();
             focusSearch = false;
+        }
+        else if (searchOpen && !string.Equals(Value ?? string.Empty, lastValue, StringComparison.Ordinal))
+        {
+            InvalidateSearchResult();
         }
     }
 
@@ -163,7 +176,12 @@
             return;
         }
 
-        await SynchronizeEditorAsync().ConfigureAwait(false);
+        if (editorParametersChanged)
+        {
+            editorParametersChanged = false;
+            await SynchronizeEditorAsync().ConfigureAwait(false);
+        }
+
         if (focusSearch)
         {
             focusSearch = false;
@@ -257,8 +275,7 @@
     private async Task OnFallbackInputAsync(ChangeEventArgs args)
     {
         string value = args.Value?.ToString() ?? string.Empty;
-        lastValue = value;
-        await ValueChanged.InvokeAsync(value).ConfigureAwait(false);
+        await SetEditorValueAsync(value).ConfigureAwait(false);
     }
 
     private async Task FormatAsync(string command)
@@ -342,8 +359,7 @@
         }
 
         string nextValue = (Value ?? string.Empty) + markdown;
-        lastValue = nextValue;
-        await ValueChanged.InvokeAsync(nextValue).ConfigureAwait(false);
+        await SetEditorValueAsync(nextValue).ConfigureAwait(false);
     }
 
     [JSInvokable]
@@ -354,8 +370,24 @@
             return;
         }
         editorError = null;
+        await SetEditorValueAsync(value).ConfigureAwait(false);
+    }
+
+    private async Task SetEditorValueAsync(string value)
+    {
+        bool removedSearchResult = false;
+        if (searchOpen && !string.Equals(value, lastValue, StringComparison.Ordinal))
+        {
+            removedSearchResult = searchMatch is not null;
+            InvalidateSearchResult();
+        }
+
         lastValue = value;
         await ValueChanged.InvokeAsync(value).ConfigureAwait(false);
+        if (removedSearchResult)
+        {
+            await InvokeAsync(StateHasChanged).ConfigureAwait(false);
+        }
     }
 
     [JSInvokable]
@@ -377,8 +409,7 @@
         string? value = await module.InvokeAsync<string?>("getValue", editorId).ConfigureAwait(false);
         if (value is not null && !string.Equals(value, lastValue, StringComparison.Ordinal))
         {
-            lastValue = value;
-            await ValueChanged.InvokeAsync(value).ConfigureAwait(false);
+            await SetEditorValueAsync(value).ConfigureAwait(false);
         }
     }
 
@@ -429,21 +460,50 @@
     private async Task SearchChangedAsync(ChangeEventArgs args)
     {
         searchText = args.Value?.ToString() ?? string.Empty;
+        searchMatch = null;
         await SearchAsync(null).ConfigureAwait(false);
+    }
+
+    private void InvalidateSearchResult()
+    {
+        searchMatch = null;
+        searchRequest++;
     }
 
     private async Task SearchAsync(string? direction)
     {
-        if (module is not null)
+        if (module is null)
+        {
+            return;
+        }
+
+        int request = ++searchRequest;
+        if (string.IsNullOrEmpty(searchText))
         {
             await module.InvokeVoidAsync("search", editorId, searchText, direction).ConfigureAwait(false);
+            return;
         }
+
+        System.Text.Json.JsonElement result = await module.InvokeAsync<System.Text.Json.JsonElement>("search", editorId, searchText, direction).ConfigureAwait(false);
+        if (request != searchRequest)
+        {
+            return;
+        }
+
+        searchMatch = result.ValueKind == System.Text.Json.JsonValueKind.Object
+            && result.TryGetProperty("count", out System.Text.Json.JsonElement countProperty)
+            && result.TryGetProperty("index", out System.Text.Json.JsonElement indexProperty)
+            && countProperty.TryGetInt32(out int count)
+            && indexProperty.TryGetInt32(out int index)
+            ? (count, index)
+            : null;
     }
 
     private async Task CloseSearchAsync()
     {
         searchOpen = false;
         searchText = string.Empty;
+        InvalidateSearchResult();
         await SearchAsync(null).ConfigureAwait(false);
         if (module is not null && isEditorReady)
         {

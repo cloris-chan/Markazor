@@ -14,6 +14,9 @@
     <aside class="reader-colophon" aria-label="Browse content">
         <nav class="reader-colophon-index" aria-label="Published articles">
             <a href="/posts"><span>Posts <small>@postCount.ToString("D2", CultureInfo.InvariantCulture)</small></span><MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" /></a>
+            <a href="/categories"><span>Categories <small>@categoryCount.ToString("D2", CultureInfo.InvariantCulture)</small></span><MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" /></a>
+            <a href="/tags"><span>Tags <small>@tagCount.ToString("D2", CultureInfo.InvariantCulture)</small></span><MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" /></a>
+            <a href="/archive"><span>Archive <small>@archiveCount.ToString("D2", CultureInfo.InvariantCulture)</small></span><MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" /></a>
         </nav>
     </aside>
 </section>
@@ -32,10 +35,16 @@
 
     private MarkazorArticlePage articlePage = default!;
     private int postCount;
+    private int categoryCount;
+    private int tagCount;
+    private int archiveCount;
 
     protected override void OnInitialized()
     {
         postCount = Reader.GetArticles().TotalItems;
+        categoryCount = Reader.GetCategories().Count;
+        tagCount = Reader.GetTags().Count;
+        archiveCount = Reader.GetArchive().Count;
     }
 
     protected override void OnParametersSet() => articlePage = Reader.GetArticles(Page);

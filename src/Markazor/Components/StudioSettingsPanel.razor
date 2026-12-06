@@ -66,6 +66,8 @@
             <p class="markazor-muted">@(status.SettingsFileExists ? "Save changes to your GitHub repository." : "Add your site details and the repository connected to Azure.")</p>
 
             <div class="markazor-settings-form">
+                <h3 class="markazor-form-section-title">Site identity</h3>
+
                 <label class="markazor-field markazor-field-wide">
                     <span>Site Base URLs</span>
                     <textarea value="@settingsForm.SiteBaseUrls"
@@ -76,7 +78,7 @@
                     <small>Your deployed site URL. One per line; put the primary URL first.</small>
                 </label>
 
-                <label class="markazor-field markazor-site-title-field">
+                <label class="markazor-field markazor-field-wide markazor-site-title-field">
                     <span>Site Title</span>
                     <input value="@settingsForm.SiteName"
                            @oninput="OnSiteNameInput"
@@ -94,9 +96,32 @@
 
                 <label class="markazor-field markazor-site-icon-field">
                     <span>Site Icon</span>
-                    <InputFile OnChange="SelectSiteIconAsync" accept="image/png" />
+                    <div class="markazor-site-icon-row">
+                        <img class="markazor-site-icon-preview"
+                             src="@(selectedSiteIconPreviewUrl ?? MarkazorRepositoryPaths.SiteIconWebPath)"
+                             alt=""
+                             width="44"
+                             height="44" />
+                        <InputFile OnChange="SelectSiteIconAsync" accept="image/png" />
+                    </div>
                     <small>@SiteIconText</small>
                 </label>
+
+                <label class="markazor-field">
+                    <span>Theme</span>
+                    <select value="@settingsForm.ThemeName" @onchange="OnThemeNameInput">
+                        @foreach (MarkazorThemeDescriptor theme in MarkazorThemes.All)
+                        {
+                            <option value="@theme.Name">@theme.DisplayName</option>
+                        }
+                    </select>
+                    @if (!string.IsNullOrWhiteSpace(SelectedThemeDescription))
+                    {
+                        <small>@SelectedThemeDescription</small>
+                    }
+                </label>
+
+                <h3 class="markazor-form-section-title">GitHub repository</h3>
 
                 <label class="markazor-field">
                     <span>GitHub App Client ID</span>
@@ -105,6 +130,15 @@
                            autocomplete="off"
                            spellcheck="false" />
                     <small>The public Client ID from Setup.</small>
+                </label>
+
+                <label class="markazor-field">
+                    <span>Default Branch</span>
+                    <input value="@settingsForm.DefaultBranch"
+                           @oninput="OnDefaultBranchInput"
+                           autocomplete="off"
+                           spellcheck="false" />
+                    <small>The branch Azure deploys, usually main.</small>
                 </label>
 
                 <label class="markazor-field">
@@ -123,25 +157,6 @@
                            autocomplete="off"
                            spellcheck="false" />
                     <small>For github.com/alex/journal, enter journal.</small>
-                </label>
-
-                <label class="markazor-field">
-                    <span>Default Branch</span>
-                    <input value="@settingsForm.DefaultBranch"
-                           @oninput="OnDefaultBranchInput"
-                           autocomplete="off"
-                           spellcheck="false" />
-                    <small>The branch Azure deploys, usually main.</small>
-                </label>
-
-                <label class="markazor-field">
-                    <span>Theme</span>
-                    <select value="@settingsForm.ThemeName" @onchange="OnThemeNameInput">
-                        @foreach (MarkazorThemeDescriptor theme in MarkazorThemes.All)
-                        {
-                            <option value="@theme.Name">@theme.DisplayName</option>
-                        }
-                    </select>
                 </label>
             </div>
 
@@ -190,15 +205,15 @@
                 {
                     <dl class="markazor-kv">
                         <dt>Repository</dt>
-                        <dd>@CheckText(diagnostics.RepositoryAccessible)</dd>
+                        <dd><span class="@CheckClass(diagnostics.RepositoryAccessible)">@CheckText(diagnostics.RepositoryAccessible)</span></dd>
                         <dt>Read permission</dt>
-                        <dd>@CheckText(diagnostics.CanPull)</dd>
+                        <dd><span class="@CheckClass(diagnostics.CanPull)">@CheckText(diagnostics.CanPull)</span></dd>
                         <dt>Push permission</dt>
-                        <dd>@CheckText(diagnostics.CanPush)</dd>
+                        <dd><span class="@CheckClass(diagnostics.CanPush)">@CheckText(diagnostics.CanPush)</span></dd>
                         <dt>Branch</dt>
-                        <dd>@CheckText(diagnostics.BranchAccessible)</dd>
+                        <dd><span class="@CheckClass(diagnostics.BranchAccessible)">@CheckText(diagnostics.BranchAccessible)</span></dd>
                         <dt>Tree</dt>
-                        <dd>@CheckText(diagnostics.TreeReadable)</dd>
+                        <dd><span class="@CheckClass(diagnostics.TreeReadable)">@CheckText(diagnostics.TreeReadable)</span></dd>
                     </dl>
 
                     @foreach (string error in diagnostics.Errors)
@@ -230,6 +245,7 @@
     private IJSObjectReference? setupModule;
     private MarkazorSettingsAsset? selectedSiteIcon;
     private string? selectedSiteIconName;
+    private string? selectedSiteIconPreviewUrl;
     private string? siteIconError;
     private const long MaxSiteIconBytes = 512L * 1024;
     private bool isLocalPreview;
@@ -268,6 +284,8 @@
             ? "Optional PNG, up to 512 KB."
             : $"{selectedSiteIconName} will replace the site icon when saved."
         : siteIconError;
+
+    private string? SelectedThemeDescription => MarkazorThemes.Find(settingsForm.ThemeName)?.Description;
 
     private bool CanAuthorize => string.IsNullOrWhiteSpace(AuthorizationDisabledReason);
 
@@ -477,6 +495,7 @@
                 settingsFormDirty = false;
                 selectedSiteIcon = null;
                 selectedSiteIconName = null;
+                selectedSiteIconPreviewUrl = null;
                 siteIconError = null;
             }
 
@@ -546,6 +565,7 @@
         {
             selectedSiteIcon = null;
             selectedSiteIconName = null;
+            selectedSiteIconPreviewUrl = null;
             siteIconError = "Site icon must be a PNG file.";
             settingsFormDirty = true;
             settingsSaved = false;
@@ -557,6 +577,7 @@
         {
             selectedSiteIcon = null;
             selectedSiteIconName = null;
+            selectedSiteIconPreviewUrl = null;
             siteIconError = "Site icon must be 512 KB or smaller.";
             settingsFormDirty = true;
             settingsSaved = false;
@@ -583,6 +604,7 @@
         {
             selectedSiteIcon = null;
             selectedSiteIconName = null;
+            selectedSiteIconPreviewUrl = null;
             siteIconError = "Site icon must be a valid PNG file.";
             settingsFormDirty = true;
             settingsSaved = false;
@@ -595,6 +617,7 @@
             "image/png",
             iconContent.ToArray());
         selectedSiteIconName = file.Name;
+        selectedSiteIconPreviewUrl = $"data:image/png;base64,{Convert.ToBase64String(iconContent.Span)}";
         settingsFormDirty = true;
         settingsSaved = false;
         settingsMessage = null;
@@ -668,10 +691,9 @@
         return args.Value?.ToString() ?? string.Empty;
     }
 
-    private static string CheckText(bool value)
-    {
-        return value ? "Passed" : "Failed";
-    }
+    private static string CheckText(bool value) => value ? "Passed" : "Failed";
+
+    private static string CheckClass(bool value) => value ? "markazor-check-badge is-passed" : "markazor-check-badge is-failed";
 
     private static string DescribeLoadFailure(Exception exception)
     {

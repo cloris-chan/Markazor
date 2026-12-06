@@ -15,17 +15,19 @@
 
             <nav class="markazor-studio-nav" aria-label="Studio navigation">
                 <a class="@NavClass(StudioSection.Write)" aria-current="@(ActiveSection == StudioSection.Write ? "page" : null)" href="/studio/write">
-                    <span><MarkazorIcon Kind="MarkazorIconKind.Write" /> Write <MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" Class="markazor-nav-arrow" /></span>
+                    <span><MarkazorIcon Kind="MarkazorIconKind.Write" /> Write</span>
                 </a>
                 <a class="@NavClass(StudioSection.Settings)" aria-current="@(ActiveSection == StudioSection.Settings ? "page" : null)" href="/studio/settings">
-                    <span><MarkazorIcon Kind="MarkazorIconKind.Settings" /> Settings <MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" Class="markazor-nav-arrow" /></span>
+                    <span><MarkazorIcon Kind="MarkazorIconKind.Settings" /> Settings</span>
                 </a>
                 <a class="@NavClass(StudioSection.Setup)" aria-current="@(ActiveSection == StudioSection.Setup ? "page" : null)" href="/studio/setup">
-                    <span><MarkazorIcon Kind="MarkazorIconKind.Book" /> Setup <MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" Class="markazor-nav-arrow" /></span>
+                    <span><MarkazorIcon Kind="MarkazorIconKind.Book" /> Setup</span>
                 </a>
             </nav>
 
-            <a class="markazor-studio-site-link" href="/">View Site <MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" /></a>
+            <div class="markazor-studio-footer">
+                <a class="markazor-studio-site-link" href="/">View Site <MarkazorIcon Kind="MarkazorIconKind.ArrowUpRight" /></a>
+            </div>
         </aside>
 
         <main class="markazor-studio-stage" id="studio-content" tabindex="-1">

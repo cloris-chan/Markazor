@@ -19,10 +19,18 @@
   --mk-danger: #ad352b;
   --mk-danger-soft: #fbece7;
   --mk-selection: #c6d6dd;
+  --mk-code-bg: #232421;
+  --mk-code-ink: #f7f7f5;
+  --mk-radius-sm: 4px;
+  --mk-radius-md: 8px;
+  --mk-radius-lg: 12px;
+  --mk-radius-pill: 999px;
+  --mk-shadow-sm: 0 2px 10px rgb(35 36 33 / 6%);
   --mk-shadow: 0 12px 32px rgb(35 36 33 / 12%);
-  --mk-font-body: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --mk-font-display: Georgia, "Times New Roman", serif;
-  --mk-font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  --mk-transition: 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --mk-font-body: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  --mk-font-display: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, "Noto Serif TC", "Songti TC", serif;
+  --mk-font-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
 .markazor-icon {
@@ -42,15 +50,14 @@
 .markazor-shell {
   background: var(--mk-surface);
   border: 1px solid var(--mk-line);
-  border-radius: 0;
+  border-radius: var(--mk-radius-md);
   box-sizing: border-box;
   color: var(--mk-ink);
-  color-scheme: light;
   display: grid;
   gap: 1rem;
   grid-auto-rows: max-content;
   padding: 2rem;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--mk-font-body);
   min-width: 0;
   width: 100%;
 }
@@ -69,11 +76,11 @@
 }
 
 .markazor-shell code {
-  background: var(--mk-surface);
+  background: var(--mk-soft);
   border: 1px solid var(--mk-line);
-  border-radius: 0;
+  border-radius: var(--mk-radius-sm);
   color: var(--mk-warning);
-  padding: 0.1rem 0.25rem;
+  padding: 0.1rem 0.3rem;
 }
 
 .markazor-page-header,
@@ -142,7 +149,7 @@
 .markazor-panel {
   background: var(--mk-surface);
   border: 1px solid var(--mk-line);
-  border-radius: 0;
+  border-radius: var(--mk-radius-md);
   display: grid;
   gap: 0.85rem;
   padding: 1rem;
@@ -166,11 +173,11 @@
 
 .markazor-status-pill,
 .markazor-token-list li {
-  border-radius: 0;
+  border-radius: var(--mk-radius-pill);
   display: inline-flex;
   font-size: 0.875rem;
   line-height: 1;
-  padding: 0.4rem 0.65rem;
+  padding: 0.35rem 0.7rem;
 }
 
 .markazor-status-pill.is-ready {
@@ -209,24 +216,31 @@
 .markazor-alert {
   background: var(--mk-danger-soft);
   border: 1px solid var(--mk-danger);
-  border-radius: 0;
+  border-left-width: 3px;
+  border-radius: 6px;
   color: var(--mk-danger);
   margin: 0;
-  padding: 0.85rem;
+  padding: 0.85rem 1rem;
 }
 
 .markazor-success {
+  background: var(--mk-positive-soft);
+  border: 1px solid var(--mk-positive);
+  border-left-width: 3px;
+  border-radius: 6px;
   color: var(--mk-positive);
   margin: 0;
+  padding: 0.85rem 1rem;
 }
 
 .markazor-warning {
   background: var(--mk-warning-soft);
   border: 1px solid var(--mk-warning);
-  border-radius: 0;
+  border-left-width: 3px;
+  border-radius: 6px;
   color: var(--mk-warning);
   margin: 0;
-  padding: 0.85rem;
+  padding: 0.85rem 1rem;
 }
 
 .markazor-actions {
@@ -239,11 +253,11 @@
 .markazor-button-link {
   background: var(--mk-accent);
   border: 0;
-  border-radius: 0;
+  border-radius: 6px;
   color: var(--mk-on-accent);
   cursor: pointer;
   font: inherit;
-  padding: 0.55rem 0.8rem;
+  padding: 0.55rem 0.9rem;
 }
 
 .markazor-button-link {
@@ -344,20 +358,38 @@
 
 .markazor-sidebar-metrics {
   border: 1px solid var(--mk-line);
+  border-radius: 6px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: hidden;
 }
 
-.markazor-sidebar-metrics span {
+.markazor-sidebar-metrics button {
+  background: transparent;
+  border: 0;
   color: var(--mk-muted);
+  cursor: pointer;
   display: grid;
+  font: inherit;
   font-size: 0.75rem;
-  gap: 0.15rem;
-  padding: 0.6rem;
+  gap: 0.2rem;
+  padding: 0.6rem 0.5rem;
+  text-align: left;
+  transition: background var(--mk-transition), color var(--mk-transition);
 }
 
-.markazor-sidebar-metrics span + span {
+.markazor-sidebar-metrics button + button {
   border-left: 1px solid var(--mk-line);
+}
+
+.markazor-sidebar-metrics button:hover {
+  background: var(--mk-soft);
+  color: var(--mk-ink);
+}
+
+.markazor-sidebar-metrics button.is-active {
+  background: var(--mk-accent-soft);
+  color: var(--mk-accent);
 }
 
 .markazor-sidebar-metrics strong {
@@ -365,6 +397,29 @@
   font-size: 1.05rem;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+}
+
+.markazor-sidebar-metrics button.is-active strong {
+  color: var(--mk-accent);
+}
+
+.markazor-content-search {
+  background: var(--mk-paper);
+  border: 1px solid var(--mk-line);
+  border-radius: 6px;
+  box-sizing: border-box;
+  color: var(--mk-ink);
+  font: inherit;
+  font-size: 0.82rem;
+  min-height: 2.35rem;
+  padding: 0.4rem 0.65rem;
+  width: 100%;
+}
+
+.markazor-content-search:focus {
+  border-color: var(--mk-accent);
+  outline: 1px solid var(--mk-accent);
+  outline-offset: 0;
 }
 
 .markazor-new-draft,
@@ -380,8 +435,8 @@
 }
 
 .markazor-path-field {
-  align-items: center;
-  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  grid-template-columns: 1fr;
 }
 
 .markazor-new-draft input,
@@ -390,7 +445,7 @@
 .markazor-field textarea {
   background: var(--mk-surface);
   border: 1px solid var(--mk-line-strong);
-  border-radius: 0;
+  border-radius: 6px;
   box-sizing: border-box;
   color: var(--mk-ink);
   font: inherit;
@@ -545,9 +600,143 @@
 }
 
 .markazor-settings-form {
+  align-items: start;
   display: grid;
-  gap: 0.85rem;
+  gap: 1rem 1.25rem;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.markazor-form-section-title {
+  border-bottom: 1px solid var(--mk-line);
+  color: var(--mk-muted);
+  font: 600 0.7rem/1.4 var(--mk-font-mono);
+  grid-column: 1 / -1;
+  letter-spacing: 0.08em;
+  margin: 0.5rem 0 0;
+  padding-bottom: 0.45rem;
+  text-transform: uppercase;
+}
+
+.markazor-form-section-title:first-child {
+  margin-top: 0;
+}
+
+.markazor-site-icon-row {
+  align-items: center;
+  display: flex;
+  gap: 0.75rem;
+}
+
+.markazor-site-icon-preview {
+  background: var(--mk-paper);
+  border: 1px solid var(--mk-line);
+  border-radius: 6px;
+  flex: 0 0 auto;
+  height: 2.75rem;
+  object-fit: cover;
+  width: 2.75rem;
+}
+
+.markazor-site-icon-row input[type="file"]::file-selector-button {
+  background: var(--mk-soft);
+  border: 1px solid var(--mk-line-strong);
+  border-radius: var(--mk-radius-sm);
+  color: var(--mk-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  margin-right: 0.65rem;
+  padding: 0.35rem 0.65rem;
+}
+
+.markazor-check-badge {
+  align-items: center;
+  border-radius: var(--mk-radius-pill);
+  display: inline-flex;
+  font: 600 0.72rem/1.3 var(--mk-font-mono);
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+}
+
+.markazor-check-badge::before {
+  background: currentColor;
+  border-radius: 50%;
+  content: "";
+  height: 0.35rem;
+  width: 0.35rem;
+}
+
+.markazor-check-badge.is-passed {
+  background: var(--mk-positive-soft);
+  color: var(--mk-positive);
+}
+
+.markazor-check-badge.is-failed {
+  background: var(--mk-danger-soft);
+  color: var(--mk-danger);
+}
+
+.markazor-setup-progress {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.markazor-setup-progress a {
+  align-items: center;
+  background: var(--mk-surface);
+  border: 1px solid var(--mk-line);
+  border-radius: 6px;
+  color: var(--mk-muted);
+  display: flex;
+  font-size: 0.8rem;
+  font-weight: 600;
+  gap: 0.55rem;
+  padding: 0.65rem 0.75rem;
+  text-decoration: none;
+  transition: border-color var(--mk-transition), background var(--mk-transition), color var(--mk-transition);
+}
+
+.markazor-setup-progress a:hover {
+  border-color: var(--mk-accent);
+  color: var(--mk-ink);
+}
+
+.markazor-setup-progress span {
+  align-items: center;
+  background: var(--mk-soft);
+  border-radius: 50%;
+  color: var(--mk-muted);
+  display: inline-grid;
+  flex: 0 0 auto;
+  font: 600 0.72rem/1 var(--mk-font-mono);
+  height: 1.45rem;
+  place-items: center;
+  width: 1.45rem;
+}
+
+.markazor-setup-progress li.is-complete a {
+  border-color: color-mix(in srgb, var(--mk-positive) 40%, var(--mk-line));
+  color: var(--mk-ink);
+}
+
+.markazor-setup-progress li.is-complete span {
+  background: var(--mk-positive-soft);
+  color: var(--mk-positive);
+}
+
+.markazor-setup-progress li.is-current a {
+  background: var(--mk-accent-soft);
+  border-color: var(--mk-accent);
+  color: var(--mk-accent);
+}
+
+.markazor-setup-progress li.is-current span {
+  background: var(--mk-accent);
+  color: var(--mk-on-accent);
 }
 
 .markazor-field-wide {
@@ -563,11 +752,11 @@
 .markazor-new-draft button {
   background: var(--mk-accent);
   border: 0;
-  border-radius: 0;
+  border-radius: 6px;
   color: var(--mk-on-accent);
   cursor: pointer;
   font: inherit;
-  padding: 0.55rem 0.8rem;
+  padding: 0.55rem 0.9rem;
 }
 
 .markazor-article-list {
@@ -589,6 +778,12 @@
   grid-template-columns: 1.25rem minmax(0, 1fr);
 }
 
+.markazor-article-gutter {
+  display: block;
+  height: 1px;
+  width: 1.25rem;
+}
+
 .markazor-article-row input[type="checkbox"] {
   accent-color: var(--mk-accent);
   justify-self: center;
@@ -597,13 +792,14 @@
 .markazor-article-list button {
   background: var(--mk-surface);
   border: 1px solid var(--mk-line);
-  border-radius: 0;
+  border-radius: 6px;
   color: var(--mk-ink);
   cursor: pointer;
   display: grid;
   gap: 0.25rem;
-  padding: 0.65rem;
+  padding: 0.65rem 0.75rem;
   text-align: left;
+  transition: border-color var(--mk-transition), background var(--mk-transition);
 }
 
 .markazor-article-title-line {
@@ -618,14 +814,24 @@
   overflow-wrap: anywhere;
 }
 
+.markazor-draft-badge {
+  background: var(--mk-warning-soft);
+  border: 1px solid color-mix(in srgb, var(--mk-warning) 35%, transparent);
+  border-radius: var(--mk-radius-pill);
+  color: var(--mk-warning);
+  flex: 0 0 auto;
+  font: 600 0.65rem/1.3 var(--mk-font-mono);
+  padding: 0.14rem 0.48rem;
+}
+
 .markazor-publish-selected {
   background: var(--mk-positive);
   border: 0;
-  border-radius: 0;
+  border-radius: 6px;
   color: var(--mk-on-accent);
   cursor: pointer;
   font: inherit;
-  padding: 0.55rem 0.8rem;
+  padding: 0.55rem 0.9rem;
 }
 
 .markazor-publish-selected:disabled {
@@ -635,14 +841,9 @@
 }
 
 .markazor-article-list button.is-active {
+  background: var(--mk-accent-soft);
   border-color: var(--mk-accent);
-}
-
-.markazor-article-list button.is-draft .markazor-article-title::after {
-  color: var(--mk-warning);
-  content: "Draft";
-  font-size: 0.75rem;
-  margin-left: 0.5rem;
+  box-shadow: inset 3px 0 0 var(--mk-accent);
 }
 
 .markazor-article-list small {
@@ -714,32 +915,33 @@
 }
 
 .markazor-metadata-toolbar {
-  background: var(--mk-soft);
-  border: 1px solid var(--mk-line);
+  background: var(--mk-paper);
+  border-top: 1px solid var(--mk-line);
   display: grid;
-  gap: 0;
+  gap: 0.9rem;
+  padding: 1rem 1.15rem;
 }
 
 .markazor-metadata-primary,
 .markazor-metadata-secondary {
   display: grid;
-  gap: 0;
+  gap: 0.85rem 1rem;
   min-width: 0;
 }
 
 .markazor-metadata-primary {
-  grid-template-columns: minmax(12rem, 1fr) minmax(9rem, 0.55fr);
+  grid-template-columns: minmax(12rem, 1.35fr) minmax(9rem, 1fr);
 }
 
 .markazor-metadata-secondary {
-  grid-template-columns: minmax(11rem, 0.8fr) minmax(6rem, auto) minmax(10rem, 0.9fr) minmax(12rem, 1.1fr);
+  align-items: end;
+  grid-template-columns: minmax(11rem, 1fr) auto minmax(9rem, 1fr) minmax(11rem, 1.2fr);
 }
 
 .markazor-metadata-toolbar .markazor-field {
-  border-bottom: 1px solid var(--mk-line);
-  border-right: 1px solid var(--mk-line);
+  border: 0;
   min-width: 0;
-  padding: 0.55rem 0.65rem;
+  padding: 0;
 }
 
 .markazor-metadata-toolbar .markazor-field > span {
@@ -755,21 +957,22 @@
 .markazor-metadata-toolbar .markazor-field textarea {
   background: var(--mk-surface);
   box-sizing: border-box;
-  min-height: 2.15rem;
+  min-height: 2.5rem;
   min-width: 0;
-  padding: 0.45rem 0.55rem;
+  padding: 0.45rem 0.65rem;
   width: 100%;
 }
 
 .markazor-metadata-toolbar .markazor-path-field {
-  align-items: center;
-  grid-template-columns: 4rem minmax(0, 1fr);
+  align-items: start;
+  grid-template-columns: 1fr;
 }
 
 .markazor-metadata-toolbar .markazor-checkbox-field {
-  align-content: end;
+  align-content: center;
   align-items: center;
   grid-template-columns: auto 1fr;
+  min-height: 2.5rem;
 }
 
 .markazor-metadata-toolbar .markazor-checkbox-field input {
@@ -778,7 +981,7 @@
 }
 
 .markazor-metadata-toolbar .markazor-summary-field textarea {
-  min-height: 3.15rem;
+  min-height: 3.5rem;
   resize: vertical;
 }
 
@@ -812,9 +1015,11 @@
 .markazor-authoring-pane {
   background: var(--mk-surface);
   border: 1px solid var(--mk-line);
+  border-radius: var(--mk-radius-md);
   display: block;
   min-height: 34rem;
   min-width: 0;
+  overflow: hidden;
 }
 
 .markazor-conflict {
@@ -935,7 +1140,9 @@
 
 .markazor-disclosure {
   border: 1px solid var(--mk-line);
+  border-radius: var(--mk-radius-md);
   min-width: 0;
+  overflow: hidden;
 }
 
 .markazor-disclosure > summary {
@@ -1304,6 +1511,10 @@
 
   .markazor-settings-form {
     grid-template-columns: 1fr;
+  }
+
+  .markazor-setup-progress {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .markazor-page-header,

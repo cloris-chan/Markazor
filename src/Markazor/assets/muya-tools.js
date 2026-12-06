@@ -155,13 +155,18 @@ export function bindEditorTools(muya, root, previousChildren, isDisabled) {
       if (item.matches('.mu-front-button')) item.setAttribute('aria-haspopup', 'menu');
     }
   };
+  const themeProperties = ['--mk-surface', '--mk-soft', '--mk-ink', '--mk-muted', '--mk-line', '--mk-accent', '--mk-accent-soft', '--mk-shadow'];
+  const syncTheme = () => {
+    const colors = getComputedStyle(root);
+    for (const wrapper of wrappers) {
+      for (const name of themeProperties) {
+        wrapper.style.setProperty(name, colors.getPropertyValue(name));
+      }
+    }
+  };
   for (const wrapper of wrappers) {
     wrapper.classList.add('markazor-muya-popover');
     wrapper.inert = true;
-    const colors = getComputedStyle(root);
-    for (const name of ['--mk-surface', '--mk-soft', '--mk-ink', '--mk-muted', '--mk-line', '--mk-accent', '--mk-accent-soft', '--mk-shadow']) {
-      wrapper.style.setProperty(name, colors.getPropertyValue(name));
-    }
     const observer = new MutationObserver(() => enhance(wrapper));
     observer.observe(wrapper, { childList: true, attributes: true, attributeFilter: ['class'], subtree: true });
     enhance(wrapper);
@@ -190,6 +195,9 @@ export function bindEditorTools(muya, root, previousChildren, isDisabled) {
     wrapper.addEventListener('keydown', keyboard);
     cleanups.push(() => { observer.disconnect(); wrapper.removeEventListener('mousedown', down); wrapper.removeEventListener('keydown', keyboard); });
   }
+  syncTheme();
+  document.addEventListener('markazor:themechange', syncTheme);
+  cleanups.push(() => document.removeEventListener('markazor:themechange', syncTheme));
   const changed = (tool, visible) => {
     const wrapper = wrappers.find(element => element.querySelector(`.${tool.name}`));
     if (!wrapper) return;

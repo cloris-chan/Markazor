@@ -29,8 +29,8 @@ before(async () => {
   const web = resolve(site, 'wwwroot');
   await mkdir(resolve(site, 'posts'), { recursive: true });
   await mkdir(web, { recursive: true });
-  await writeFile(resolve(site, 'posts/parity.md'), '---\ntitle: Parity\n---\n\n' + publishingFixture);
-  await writeFile(resolve(web, 'index.html'), '<!doctype html><html><head></head><body><div id="app"></div></body></html>');
+  await writeFile(resolve(site, 'posts/parity.md'), '---\ntitle: Parity\ncategory: A long category name for articles published in the sample Markazor site\n---\n\n' + publishingFixture);
+  await writeFile(resolve(web, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/theme.css"></head><body><div id="app"></div></body></html>');
   await writeFile(resolve(web, 'staticwebapp.config.json'), '{}');
   await promisify(execFile)('dotnet', [resolve(repository, 'src/Markazor.Build/bin/Release/net10.0/Markazor.Build.dll'), site, web]);
   published = JSON.parse(await readFile(resolve(web, '_markazor/content/posts/parity.md.json'), 'utf8'));
@@ -49,6 +49,11 @@ before(async () => {
   server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
     try {
+      if (path === '/posts/parity' || path === '/archive') {
+        response.setHeader('Content-Type', 'text/html');
+        response.end(await readFile(resolve(web, '.' + path, 'index.html')));
+        return;
+      }
       if (path === '/' || path === '/published') {
         response.setHeader('Content-Type', 'text/html');
         const article = path === '/published' ? `<article id="published" class="markazor-prose">${published.html}</article>` : '';
@@ -89,6 +94,65 @@ test('image display mapping preserves code samples, links, references, and attri
 });
 
 for (const engine of browsers) {
+  test(`${engine}: static reader updates progress and table hints and keeps text readable`, { timeout: 20000 }, async t => {
+    const browser = await engines[engine].launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1080 }, reducedMotion: 'reduce' });
+    await page.goto(origin + '/posts/parity');
+
+    const progress = page.locator('.markazor-read-progress');
+    await progress.waitFor({ state: 'attached' });
+    assert.equal(await progress.evaluate(bar => bar.style.transform), 'scaleX(0)');
+    const scrollY = await page.evaluate(() => {
+      window.scrollTo(0, document.scrollingElement.scrollHeight);
+      return window.scrollY;
+    });
+    assert.ok(scrollY > 0);
+    await page.waitForFunction(() => document.querySelector('.markazor-read-progress').style.transform === 'scaleX(1)');
+
+    const table = page.locator('.markazor-table-scroll');
+    const hint = page.locator('.markazor-table-hint');
+    const tableSize = () => table.evaluate(node => [node.clientWidth, node.clientHeight]);
+    const initialSize = await tableSize();
+    await hint.waitFor({ state: 'attached' });
+    assert.equal(await hint.isVisible(), false);
+    await table.locator('table').evaluate(node => { node.style.minWidth = '1600px'; });
+    await hint.waitFor({ state: 'visible' });
+    assert.deepEqual(await tableSize(), initialSize);
+    await table.locator('table').evaluate(node => { node.style.minWidth = ''; });
+    await hint.waitFor({ state: 'hidden' });
+
+    await page.locator('html').evaluate(root => { root.dataset.theme = 'dark'; });
+    const heading = page.locator('.markazor-prose h2').first();
+    const darkHeadingColor = await heading.evaluate(node => getComputedStyle(node).color);
+    const copyContrast = await page.locator('.markazor-code-copy').first().evaluate(button => {
+      button.classList.add('is-copied');
+      const { color, backgroundColor } = getComputedStyle(button);
+      const luminance = rgb => rgb.match(/\d+/g).slice(0, 3).map(Number).map(value => {
+        const channel = value / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      }).reduce((total, channel, i) => total + channel * [0.2126, 0.7152, 0.0722][i], 0);
+      const levels = [luminance(color), luminance(backgroundColor)];
+      return (Math.max(...levels) + 0.05) / (Math.min(...levels) + 0.05);
+    });
+    assert.ok(copyContrast >= 4.5, `Copied label contrast is ${copyContrast}`);
+    await page.emulateMedia({ media: 'print' });
+    assert.equal(await page.locator('html').evaluate(root => getComputedStyle(root).colorScheme), 'light');
+    assert.notEqual(await heading.evaluate(node => getComputedStyle(node).color), darkHeadingColor);
+
+    await page.emulateMedia({ media: 'screen' });
+    await page.setViewportSize({ width: 820, height: 900 });
+    await page.goto(origin + '/archive');
+    const widths = await page.locator('.reader-archive li').evaluate(row => ({
+      title: row.querySelector('a').getBoundingClientRect().width,
+      category: row.querySelector('.reader-archive-category').getBoundingClientRect().width,
+      row: row.clientWidth,
+      content: row.scrollWidth
+    }));
+    assert.ok(widths.title > widths.category, JSON.stringify(widths));
+    assert.equal(widths.content, widths.row);
+  });
+
   test(`${engine}: editor and static article share content, typography, and highlighting`, { timeout: 30000 }, async t => {
     const browser = await engines[engine].launch();
     t.after(() => browser.close());

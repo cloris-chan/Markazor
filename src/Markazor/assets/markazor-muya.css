@@ -23,17 +23,24 @@
 }
 .markazor-editor-search input {
   background: var(--mk-surface);
-  border: 1px solid var(--mk-line);
-  border-radius: 0.25rem;
+  border: 1px solid var(--mk-line-strong, var(--mk-line));
+  border-radius: var(--mk-radius-sm, 4px);
   color: var(--mk-ink);
   flex: 1 1 8rem;
   font: inherit;
   font-size: 0.85rem;
-  min-height: 2.75rem;
+  min-height: 2.5rem;
   min-width: 0;
-  padding: 0.5rem 0.75rem;
+  padding: 0.45rem 0.75rem;
 }
 .markazor-editor-search input::placeholder { color: var(--mk-muted); }
+.markazor-editor-search-count {
+  color: var(--mk-muted);
+  font: 0.75rem/1 var(--mk-font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  padding-inline: 0.35rem;
+  white-space: nowrap;
+}
 .markazor-editor-search-actions { display: inline-flex; gap: 0.25rem; margin-inline-start: auto; }
 .markazor-editor-search button {
   align-items: center;
@@ -66,7 +73,7 @@
   --theme-color: var(--mk-accent);
   background: var(--mk-surface);
   border: 1px solid var(--mk-line);
-  border-radius: 0.4rem;
+  border-radius: var(--mk-radius-md, 8px);
   box-shadow: var(--mk-shadow);
   color: var(--mk-ink);
   font-family: inherit;
