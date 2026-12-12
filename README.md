@@ -155,14 +155,24 @@ Generated Web projects do not keep a source-controlled `wwwroot`. The final web 
 | `Markazor.Themes` | Built-in theme registry and build-time theme output. |
 | `Markazor.Templates` | `dotnet new` template package. |
 
+For an existing site, follow the [package upgrade guide](docs/user-guide.md#7-package-upgrades) to update the Web and Functions projects together.
+
 ## Local Verification
 
 Source projects, tests, and the MinimalSite sample use `ProjectReference` to build against this checkout. The root `Directory.Packages.props` manages third-party package versions. Generated site repositories use NuGet references to `Markazor`, `Markazor.Api`, and `Markazor.Themes`; `Markazor.Core` is supplied through their package dependencies.
 
+The verify workflow also runs weekly on Monday at 06:17 UTC. It audits direct and transitive NuGet dependencies and the npm lockfile before building. Use the .NET 10 SDK and Node.js 24 to reproduce the checks locally.
+
 ```powershell
-dotnet restore Markazor.slnx
+dotnet restore Markazor.slnx --force --no-http-cache -p:NuGetAudit=true -p:NuGetAuditMode=all
+npm --prefix src/Markazor audit
 dotnet build Markazor.slnx -c Release --no-restore
 dotnet test Markazor.slnx -c Release --no-build
-./build/Pack-Markazor.ps1 -Version <version>
-./build/Test-MarkazorTemplate.ps1 -Version <version> -PackageSource artifacts/packages
+node --test tests/service-worker.test.mjs
+npm --prefix src/Markazor exec -- playwright install chromium firefox webkit
+npm --prefix src/Markazor run test:editor
+$version = dotnet msbuild src/Markazor.Core/Markazor.Core.csproj -getProperty:PackageVersion -nologo
+./build/Pack-Markazor.ps1 -Version $version
+./build/Test-MarkazorTemplate.ps1 -Version $version -PackageSource artifacts/packages
+node --test tests/studio-published.test.mjs
 ```

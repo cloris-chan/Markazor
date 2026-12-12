@@ -5,12 +5,31 @@ import { readFile, writeFile } from 'node:fs/promises';
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+function disableMuyaMath(contents) {
+  // Muya tokenizes dollar-delimited math in the editor even with math disabled.
+  const tokens = /^(\t(?:inline_math|multiple_math): )\/.+\/(?=,?$)/gm;
+  // Both KaTeX copies and the mhchem extension sit between the math block classes.
+  const region = /("blockName", "math-container"\);\n)[\s\S]*?(?=var \w+ = \w+\("mathPreview:"\))/;
+  const source = contents.match(region)?.[0];
+  const katex = source?.match(/}, (\w+) = \{\n\tversion: "[^"]+",\n\trender: \w+,\n\trenderToString:/)?.[1];
+  if (contents.match(tokens)?.length !== 2 || !katex || !source.includes('KaTeX parse error:')) {
+    throw new Error('Review Muya math rendering before updating the dependency.');
+  }
+  return contents
+    .replace(tokens, '$1/(?!)/')
+    .replace(region, `$1const ${katex} = { renderToString() { throw new Error('Math rendering is not enabled.'); } };\n`);
+}
+
 const markazorMarkdown = {
   name: 'markazor-markdown-subset',
   setup(builder) {
     builder.onLoad({ filter: /@muyajs[\\/]core[\\/]lib[\\/]es[\\/]index\.js$/ }, async args => {
       let contents = await readFile(args.path, 'utf8');
       const profile = JSON.parse(await readFile(resolve(project, 'assets/markdown-profile.json'), 'utf8'));
+      // Muya ships a private DOMPurify bundle that npm cannot update.
+      const purifyImport = /^import \{ t as (\w+) \} from "\.\.\/purify\.es-[\w-]+\.mjs";$/m;
+      if (!purifyImport.test(contents)) throw new Error('Review Muya DOMPurify import before updating the dependency.');
+      contents = contents.replace(purifyImport, 'import $1 from "dompurify";');
       const sanitizers = /(\w+) = \{\n\tFORBID_ATTR: \["style", "contenteditable"\],[\s\S]*?\n\}, (\w+) = \{\n\tFORBID_ATTR: \["contenteditable"\],[\s\S]*?\n\},/;
       if (!sanitizers.test(contents)) throw new Error('Review Muya HTML sanitization before updating the dependency.');
       contents = contents.replace(sanitizers, (_, editor, exported) => `${editor} = ${JSON.stringify(profile.html)}, ${exported} = ${JSON.stringify(profile.html)},`);
@@ -33,6 +52,8 @@ const markazorMarkdown = {
       const name = original?.match(/async function (\w+)\(/)?.[1];
       if (!name) throw new Error('Review Muya diagram loading before updating the editor dependency.');
       contents = contents.replace(region, `async function ${name}() { throw new Error('Diagram rendering is not enabled.'); }`);
+      if (profile.markdown.math !== false) throw new Error('Review Muya bundled KaTeX before enabling math.');
+      contents = disableMuyaMath(contents);
       const imageRegion = contents.match(/\/\/#region src\/utils\/image\.ts\n[\s\S]*?\/\/#endregion/)?.[0];
       const imageFunctions = [...(imageRegion ?? '').matchAll(/function (\w+)\(\w+\) \{[\s\S]*?\n\}/g)].filter(match => match[0].includes('isUnknownType'));
       if (imageFunctions.length !== 1) throw new Error('Review Muya browser image handling before updating the editor dependency.');

@@ -50,8 +50,12 @@ jobs:
           $version = ./build/Get-MarkazorVersion.ps1 -Version '${{ inputs.version }}' -RefName '${{ github.ref_name }}'
           "value=$version" >> $env:GITHUB_OUTPUT
 
-      - name: Restore
-        run: dotnet restore Markazor.slnx -p:Version='${{ steps.version.outputs.value }}'
+      - name: Restore and audit NuGet dependencies
+        run: dotnet restore Markazor.slnx --force --no-http-cache -p:NuGetAudit=true -p:NuGetAuditMode=all -p:Version='${{ steps.version.outputs.value }}'
+
+      - name: Audit npm dependencies
+        working-directory: src/Markazor
+        run: npm audit
 
       - name: Build
         run: dotnet build Markazor.slnx --configuration Release --no-restore -p:Version='${{ steps.version.outputs.value }}'

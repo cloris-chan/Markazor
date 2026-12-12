@@ -8,10 +8,17 @@
   },
   "dependencies": {
     "@muyajs/core": "0.2.0",
+    "dompurify": "3.5.1",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-gfm": "3.1.0",
     "mdast-util-to-markdown": "2.2.0",
     "micromark-extension-gfm": "3.0.0"
+  },
+  "overrides": {
+    "@muyajs/core@0.2.0": {
+      "katex": "0.18.10",
+      "mermaid": "11.17.2"
+    }
   },
   "devDependencies": {
     "esbuild": "0.28.2",

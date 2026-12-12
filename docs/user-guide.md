@@ -181,15 +181,36 @@ Reload deliberately stays manual so editing sessions are not interrupted.
 
 ## 7. Package Upgrades
 
-For package-only upgrades, update the `Markazor` version in the generated repository's `Directory.Packages.props`, then deploy again.
+In your site's `Directory.Packages.props`, update **`Markazor`, `Markazor.Api`, and `Markazor.Themes` together** to the same release. The packages bring in `Markazor.Core` automatically. Installing a new version of `Markazor.Templates` only affects sites you create later.
+
+Check the two Blazor packages against the [site template](https://github.com/cloris-chan/Markazor.Template/tags) for the target release. Keep them on the same patch. For example, when upgrading the default 0.3.0 site to 0.3.1, edit these five entries in the existing `ItemGroup`. Keep any newer compatible Blazor patch you already use.
+
+```xml
+<PackageVersion Include="Markazor" Version="0.3.1" />
+<PackageVersion Include="Markazor.Api" Version="0.3.1" />
+<PackageVersion Include="Markazor.Themes" Version="0.3.1" />
+<PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
+<PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" />
+```
+
+Run these checks from the site repository root, substituting your solution name.
+
+```powershell
+dotnet restore MarkazorSite.slnx
+dotnet build MarkazorSite.slnx -c Release --no-restore
+```
+
+If restore reports `NU1605`, check for a direct reference that still pins an older package, especially `Markazor.Themes`. For `NU1903`, follow the linked advisory and update the affected package or the dependency that brings it in. Keep NuGet auditing enabled.
+
+When the checks pass, commit the version changes and push to the branch Azure deploys.
 
 For an existing GitHub App, set its Callback URL to `/studio/setup/github-callback` and its Setup URL to `/studio/setup` on your deployed site origin. These registration values must match the URLs shown in Studio Setup.
 
-For template structure changes, compare the target version of `cloris-chan/Markazor.Template` with your site repository and merge the relevant changes manually.
+For template structure changes, compare the target version of `cloris-chan/Markazor.Template` with your site repository and merge the relevant changes manually. Keep your existing `posts/`, `drafts/`, `assets/`, and `public/` files.
 
 Stable template releases update the template repository's `main` branch. Prerelease templates update the separate `preview` branch, which is rooted at the repository's initial commit and does not inherit a previous stable skeleton. The `main` branch therefore remains on the latest stable skeleton, and template repository tags align with their package versions.
 
-The versionless NuGet commands in this guide resolve stable packages. To test a prerelease, select its exact version explicitly, for example `Markazor.Templates::0.2.0-preview.1`.
+The versionless NuGet commands in this guide resolve stable packages. To test a prerelease in a new site, run `dotnet new install Markazor.Templates@<version>` with the exact prerelease version.
 
 ## Troubleshooting
 

@@ -21,7 +21,9 @@ const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
 let server;
 let origin;
 let published;
-const publishingFixture = '## Traditional 中文 heading that stays identical when it wraps across narrow screens\n\nA paragraph with **bold**, *emphasis*, ~~removed~~, H~2~O, x^2^ and :smile:.\n\n### Details\n\n> A quoted paragraph.\n\n- Parent\n  - Child\n\n- [x] Done\n- [ ] Pending\n\n| Left | Right |\n| :--- | ---: |\n| One | Two |\n\n![Book](/assets/parity.svg "Caption")\n\n```csharp\nvar name = "world";\n```\n\n```css\n:root { --accent: #fff; color: var(--accent) !important; }\n```\n\n```json\n{"ready": true, "count": 42}\n```\n\n```html\n<div title="hello">Text</div>\n```\n\nA footnote.[^source]\n\n[^source]: A source with **detail**.\n\n<div><em>Raw HTML</em></div>';
+const editorModules = new Map();
+const literalMath = 'Inline $x + y$ stays literal.';
+const publishingFixture = '## Traditional 中文 heading that stays identical when it wraps across narrow screens\n\nA paragraph with **bold**, *emphasis*, ~~removed~~, H~2~O, x^2^ and :smile:.\n\n### Details\n\n> A quoted paragraph.\n\n- Parent\n  - Child\n\n- [x] Done\n- [ ] Pending\n\n| Left | Right |\n| :--- | ---: |\n| One | Two |\n\n![Book](/assets/parity.svg "Caption")\n\n```csharp\nvar name = "world";\n```\n\n```css\n:root { --accent: #fff; color: var(--accent) !important; }\n```\n\n```json\n{"ready": true, "count": 42}\n```\n\n```html\n<div title="hello">Text</div>\n```\n\nA footnote.[^source]\n\n[^source]: A source with **detail**.\n\n<div><em>Raw HTML</em></div>\n\n' + literalMath;
 
 before(async () => {
   const result = await buildEditorAssets(output);
@@ -35,11 +37,11 @@ before(async () => {
   await promisify(execFile)('dotnet', [resolve(repository, 'src/Markazor.Build/bin/Release/net10.0/Markazor.Build.dll'), site, web]);
   published = JSON.parse(await readFile(resolve(web, '_markazor/content/posts/parity.md.json'), 'utf8'));
   let initialBytes = 0;
-  const seen = new Set();
   const inspect = async path => {
-    if (seen.has(path)) return;
-    seen.add(path);
-    initialBytes += gzipSync(await readFile(resolve(repository, 'src/Markazor', path))).length;
+    if (editorModules.has(path)) return;
+    const code = await readFile(resolve(repository, 'src/Markazor', path));
+    editorModules.set(path, code);
+    initialBytes += gzipSync(code).length;
     for (const item of result.metafile.outputs[path].imports) if (item.kind === 'import-statement' && result.metafile.outputs[item.path]) await inspect(item.path);
   };
   const entry = Object.keys(result.metafile.outputs).find(path => path.endsWith('/markazor-markdown-editor.js'));
@@ -78,6 +80,21 @@ after(async () => {
   if (server) {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('editor and static renderer bundle the project DOMPurify dependency', async () => {
+  const license = `@license DOMPurify ${require('dompurify').version} `;
+  assert.ok([...editorModules.values()].some(code => code.includes(license)));
+  const licenses = await readFile(resolve(output, 'render-markdown.cjs.LEGAL.txt'), 'utf8');
+  assert.ok(licenses.includes(license));
+});
+
+test('editor and static renderer exclude the embedded KaTeX copies', async () => {
+  assert.ok(published.html.includes(literalMath));
+  const renderer = await readFile(resolve(output, 'render-markdown.cjs'));
+  for (const [path, code] of [...editorModules, ['render-markdown.cjs', renderer]]) {
+    assert.ok(!code.includes('KaTeX parse error:'), `Unexpected KaTeX renderer in ${path}`);
   }
 });
 
@@ -425,6 +442,9 @@ for (const engine of browsers) {
       assert.equal(await value(), markdown);
       assert.equal(await page.locator('.mu-diagram, .mu-math-block').count(), 0, `${language} must remain a code block`);
     }
+    await load(literalMath);
+    assert.equal(await value(), literalMath);
+    assert.equal(await page.locator('.mu-math, .katex').count(), 0);
     await load('<img src="x" onerror="window.__editorXss=1">\n\n<script>window.__editorXss=2</script>\n\n[x](javascript:alert(1))');
     await value();
     assert.equal(await page.evaluate(() => window.__editorXss), undefined);

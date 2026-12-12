@@ -7,13 +7,15 @@ on:
   push:
     branches:
       - main
+  schedule:
+    - cron: '17 6 * * 1'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.ref }}
+  group: verify-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -46,8 +48,12 @@ jobs:
           $version = dotnet msbuild src/Markazor.Core/Markazor.Core.csproj -getProperty:PackageVersion -nologo
           "value=$version" >> $env:GITHUB_OUTPUT
 
-      - name: Restore
-        run: dotnet restore Markazor.slnx
+      - name: Restore and audit NuGet dependencies
+        run: dotnet restore Markazor.slnx --force --no-http-cache -p:NuGetAudit=true -p:NuGetAuditMode=all
+
+      - name: Audit npm dependencies
+        working-directory: src/Markazor
+        run: npm audit
 
       - name: Build
         run: dotnet build Markazor.slnx --configuration Release --no-restore

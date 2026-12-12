@@ -133,6 +133,13 @@ foreach ($name in @('Markazor', 'Markazor.Api', 'Markazor.Themes')) {
         throw "The installed template must use $name version $Version."
     }
 }
+[xml] $sourcePackages = Get-Content -LiteralPath (Join-Path $repoRoot 'Directory.Packages.props')
+foreach ($package in $packages.Project.ItemGroup.PackageVersion) {
+    $sourceVersion = ($sourcePackages.Project.ItemGroup.PackageVersion | Where-Object Include -eq $package.Include).Version
+    if ($sourceVersion -and $package.Version -ne $sourceVersion) {
+        throw "The installed template must use $($package.Include) version $sourceVersion to match the source solution."
+    }
+}
 Copy-Item -LiteralPath $nugetConfigPath -Destination (Join-Path $generatedPath 'NuGet.config')
 dotnet restore $solutionPath
 $web = (dotnet msbuild $webProjectPath '-getProperty:TargetFramework,MarkazorEnableSiteBuild,MarkazorEnableSourceGenerator' | ConvertFrom-Json).Properties
