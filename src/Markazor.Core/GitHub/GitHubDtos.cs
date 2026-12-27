@@ -59,7 +59,7 @@ public sealed class GitHubBlobResponse
 {
     public string Sha { get; init; } = string.Empty;
 
-    public string Content { get; init; } = string.Empty;
+    public string? Content { get; init; }
 
     public string Encoding { get; init; } = string.Empty;
 }
@@ -77,7 +77,7 @@ public sealed class GitHubContentFileResponse
 
     public string Sha { get; init; } = string.Empty;
 
-    public string Content { get; init; } = string.Empty;
+    public string? Content { get; init; }
 
     public string Encoding { get; init; } = string.Empty;
 }

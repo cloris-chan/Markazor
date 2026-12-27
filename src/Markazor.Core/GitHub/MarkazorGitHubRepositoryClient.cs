@@ -14,6 +14,7 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
 {
     private const string GitHubApiVersion = "2026-03-10";
     private static readonly Uri DefaultApiBaseUri = new("https://api.github.com/");
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     public Task<MarkazorGitHubClientResult<GitHubUserResponse>> GetAuthenticatedUserAsync(
         string accessToken, CancellationToken cancellationToken = default) =>
@@ -45,15 +46,14 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
     {
         MarkazorGitHubClientResult<GitHubBlobResponse> result = await GetBlobAsync(blobSha, accessToken, cancellationToken).ConfigureAwait(false);
 
-        return MapResult(
-            result,
-            static response =>
-            {
-                string encodedContent = RemoveWhitespace(response.Content);
-                string contentText = string.Equals(response.Encoding, "base64", StringComparison.OrdinalIgnoreCase) ? Encoding.UTF8.GetString(Convert.FromBase64String(encodedContent)) : response.Content;
+        if (!result.Succeeded || result.Value is not { } blob)
+        {
+            return new(result.Kind, null, result.StatusCode, result.Message);
+        }
 
-                return new MarkazorGitHubBlob(response.Sha, response.Encoding, encodedContent, contentText);
-            });
+        return blob.Sha == blobSha
+            ? DecodeText(blob.Sha, blob.Encoding, blob.Content, result.StatusCode)
+            : new(MarkazorGitHubClientResultKind.Error, null, result.StatusCode, "GitHub returned a different file version.");
     }
 
     public async Task<MarkazorGitHubClientResult<byte[]>> ReadBlobBytesAsync(
@@ -66,7 +66,7 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
             return new(result.Kind, null, result.StatusCode, result.Message);
         }
 
-        if (blob.Sha != blobSha || !string.Equals(blob.Encoding, "base64", StringComparison.OrdinalIgnoreCase))
+        if (blob.Sha != blobSha || blob.Content is null || !string.Equals(blob.Encoding, "base64", StringComparison.OrdinalIgnoreCase))
         {
             return new(MarkazorGitHubClientResultKind.Error, null, result.StatusCode, "Unexpected GitHub blob response.");
         }
@@ -121,7 +121,23 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
 
         MarkazorGitHubClientResult<GitHubContentFileResponse> result = await SendAsync(CreateRequest(HttpMethod.Get, requestUri, accessToken), MarkazorCoreJsonSerializerContext.Default.GitHubContentFileResponse, cancellationToken).ConfigureAwait(false);
 
-        return MapResult(result, MapContentFile);
+        if (!result.Succeeded || result.Value is not { } file)
+        {
+            return new(result.Kind, null, result.StatusCode, result.Message);
+        }
+
+        if (file.Path != normalizedPath || string.IsNullOrWhiteSpace(file.Sha))
+        {
+            return new(MarkazorGitHubClientResultKind.Error, null, result.StatusCode, "GitHub did not confirm the file path and version.");
+        }
+
+        // The Contents API can omit larger files. Fetch the exact blob rather
+        // than presenting the empty placeholder as a version ready to edit.
+        MarkazorGitHubClientResult<MarkazorGitHubBlob> text = file.Encoding == "none"
+            ? await ReadBlobAsync(file.Sha, accessToken, cancellationToken).ConfigureAwait(false)
+            : DecodeText(file.Sha, file.Encoding, file.Content, result.StatusCode);
+        return MapResult(text, blob => new MarkazorGitHubContentFile(
+            file.Path, blob.Sha, blob.Encoding, blob.EncodedContent, blob.ContentText));
     }
 
     public Task<MarkazorGitHubClientResult<MarkazorGitHubContentMutationResult>> CreateFileAsync(string relativePath, string content, string message, string accessToken, string? branch = null, CancellationToken cancellationToken = default)
@@ -320,12 +336,29 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
         return PutFileAsync(MarkazorRepositoryPaths.SettingsPath, content, message, sha, accessToken, branch, cancellationToken);
     }
 
-    private static MarkazorGitHubContentFile MapContentFile(GitHubContentFileResponse response)
+    private static MarkazorGitHubClientResult<MarkazorGitHubBlob> DecodeText(
+        string sha, string encoding, string? content, HttpStatusCode status)
     {
-        string encodedContent = RemoveWhitespace(response.Content);
-        string contentText = string.Equals(response.Encoding, "base64", StringComparison.OrdinalIgnoreCase) ? Encoding.UTF8.GetString(Convert.FromBase64String(encodedContent)) : response.Content;
+        if (content is not null && string.Equals(encoding, "utf-8", StringComparison.OrdinalIgnoreCase))
+        {
+            return new(MarkazorGitHubClientResultKind.Success, new(sha, encoding, content, content), status, null);
+        }
 
-        return new MarkazorGitHubContentFile(response.Path, response.Sha, response.Encoding, encodedContent, contentText);
+        if (content is null || !string.Equals(encoding, "base64", StringComparison.OrdinalIgnoreCase))
+        {
+            return new(MarkazorGitHubClientResultKind.Error, null, status, "GitHub returned no readable file content.");
+        }
+
+        try
+        {
+            string encoded = RemoveWhitespace(content);
+            string text = StrictUtf8.GetString(Convert.FromBase64String(encoded));
+            return new(MarkazorGitHubClientResultKind.Success, new(sha, encoding, encoded, text), status, null);
+        }
+        catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
+        {
+            return new(MarkazorGitHubClientResultKind.Error, null, status, "The GitHub file could not be decoded as UTF-8 text.");
+        }
     }
 
     private static MarkazorGitHubContentMutationResult MapContentMutation(GitHubContentsWriteResponse response)
@@ -389,11 +422,17 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
                 return new MarkazorGitHubClientResult<TResponse>(MarkazorGitHubClientResultKind.Error, default, response.StatusCode, body);
             }
 
-            TResponse? payload = JsonSerializer.Deserialize(body, responseTypeInfo);
-
-            return payload is null
-                ? new MarkazorGitHubClientResult<TResponse>(MarkazorGitHubClientResultKind.Error, default, response.StatusCode, "GitHub returned an empty response.")
-                : new MarkazorGitHubClientResult<TResponse>(MarkazorGitHubClientResultKind.Success, payload, response.StatusCode, null);
+            try
+            {
+                TResponse? payload = JsonSerializer.Deserialize(body, responseTypeInfo);
+                return payload is null
+                    ? new(MarkazorGitHubClientResultKind.Error, default, response.StatusCode, "GitHub returned an empty response.")
+                    : new(MarkazorGitHubClientResultKind.Success, payload, response.StatusCode, null);
+            }
+            catch (JsonException)
+            {
+                return new(MarkazorGitHubClientResultKind.Error, default, response.StatusCode, "GitHub returned an unreadable response.");
+            }
         }
     }
 

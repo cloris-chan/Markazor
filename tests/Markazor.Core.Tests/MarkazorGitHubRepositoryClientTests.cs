@@ -160,6 +160,43 @@ public sealed class MarkazorGitHubRepositoryClientTests
     }
 
     [Fact]
+    public async Task ReadFileWithOmittedContentLoadsTheExactBlobFromTheContentsResponse()
+    {
+        using RecordingHandler handler = new();
+        handler.Enqueue(HttpStatusCode.OK, """{"path":"drafts/a.md","sha":"pinned","encoding":"none","content":""}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"sha":"pinned","encoding":"base64","content":"SGVsbG8h"}""");
+        using HttpClient http = new(handler);
+
+        MarkazorGitHubClientResult<MarkazorGitHubContentFile> result = await CreateClient(http).ReadFileAsync(
+            "drafts/a.md", "token", cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal("pinned", result.Value?.Sha);
+        Assert.Equal("Hello!", result.Value?.ContentText);
+        Assert.Equal("/repos/owner/repo/git/blobs/pinned", handler.Requests.Last().RequestUri.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData("""{"sha":"other","encoding":"base64","content":"QQ=="}""")]
+    [InlineData("""{"sha":"pinned","encoding":"base64","content":"not-base64"}""")]
+    [InlineData("""{"sha":"pinned","encoding":"base64","content":"/w=="}""")]
+    [InlineData("""{"sha":"pinned","encoding":"none","content":""}""")]
+    [InlineData("""{"sha":"pinned","encoding":"base64"}""")]
+    [InlineData("broken JSON")]
+    public async Task ReadBlobRejectsUnverifiedOrUnreadableText(string response)
+    {
+        using RecordingHandler handler = new();
+        handler.Enqueue(HttpStatusCode.OK, response);
+        using HttpClient http = new(handler);
+
+        MarkazorGitHubClientResult<MarkazorGitHubBlob> result = await CreateClient(http).ReadBlobAsync(
+            "pinned", "token", TestContext.Current.CancellationToken);
+
+        Assert.Equal(MarkazorGitHubClientResultKind.Error, result.Kind);
+        Assert.Null(result.Value);
+    }
+
+    [Fact]
     public async Task ReadFileBuildsGitHubRequestAndDecodesBase64Content()
     {
         using RecordingHandler handler = new();

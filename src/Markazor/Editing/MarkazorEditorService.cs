@@ -295,16 +295,18 @@ public sealed class MarkazorEditorService(
 
         MarkazorRepositoryStatus target = session.SetupStatus!.Repository;
         MarkazorRepositorySettings repository = target.ToRepositorySettings();
+        string[] unverified = [.. drafts.Where(draft => draft.Repository != target || string.IsNullOrWhiteSpace(draft.Sha))
+            .Select(static draft => draft.Path)];
+        if (unverified.Length > 0)
+        {
+            return FailedBatch($"The repository or version could not be confirmed. Review and select these drafts again: {string.Join(", ", unverified)}.",
+                MarkazorGitHubClientResultKind.Conflict);
+        }
+
         HashSet<string> paths = new(StringComparer.Ordinal);
         List<MarkazorDraftSelection> selection = new(drafts.Count);
         foreach (MarkazorDraftSelection draft in drafts)
         {
-            if (draft.Repository != target || string.IsNullOrWhiteSpace(draft.Sha))
-            {
-                return FailedBatch($"Review and select {draft.Path} again. Its repository or version could not be confirmed.",
-                    MarkazorGitHubClientResultKind.Conflict);
-            }
-
             string path;
             try
             {
@@ -485,7 +487,7 @@ public sealed class MarkazorEditorService(
                 (client, token, ct) => client.ReadBlobAsync(draft.Sha, token, ct), repository, cancellationToken).ConfigureAwait(false);
             if (!blob.Succeeded || blob.Value is null)
             {
-                return FailedBatch(blob, attempt);
+                return FailedBatch($"Could not verify {draft.Path}. {Describe(blob)}", blob.Kind, attempt);
             }
 
             string publishedPath = destinations[index];
@@ -629,11 +631,21 @@ public sealed class MarkazorEditorService(
 
     private async Task<MarkazorEditorConflict?> LoadConflictAsync(string path, string localMarkdown, CancellationToken cancellationToken)
     {
-        MarkazorGitHubClientResult<MarkazorGitHubContentFile> remote = await session.ExecuteGitHubAsync((client, token, tokenCancellation) => client.ReadFileAsync(path, token, cancellationToken: tokenCancellation), cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        return remote.Succeeded && remote.Value is not null && !string.IsNullOrWhiteSpace(remote.Value.Sha)
-            ? new MarkazorEditorConflict(remote.Value.Path, localMarkdown, remote.Value.ContentText, remote.Value.Sha)
-            : null;
+        try
+        {
+            MarkazorGitHubClientResult<MarkazorGitHubContentFile> remote = await session.ExecuteGitHubAsync(
+                (client, token, ct) => client.ReadFileAsync(path, token, cancellationToken: ct),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            return remote.Succeeded && remote.Value is { } file && !string.IsNullOrWhiteSpace(file.Sha)
+                ? new MarkazorEditorConflict(file.Path, localMarkdown, file.ContentText, file.Sha)
+                : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            // The write already failed with a conflict. Keep that outcome so
+            // Studio can offer a draft copy when comparison is unavailable.
+            return null;
+        }
     }
 
     private static MarkazorEditorOperationResult<MarkazorEditorDocument> UnauthorizedDocument()

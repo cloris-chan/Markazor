@@ -298,6 +298,39 @@ public sealed class MarkazorEditorServiceTests
     }
 
     [Fact]
+    public async Task BatchPublishReportsAllUnverifiedSelectionsBeforeReadingTheBranch()
+    {
+        using EditorHandler handler = new();
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
+
+        MarkazorBatchPublishResult result = await editor.PublishDraftsAsync(
+            [Selected(sha: ""), Selected("drafts/another.md") with { Repository = new("owner", "repo", "other") }],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(MarkazorGitHubClientResultKind.Conflict, result.Kind);
+        Assert.Contains("drafts/one.md", result.Message, StringComparison.Ordinal);
+        Assert.Contains("drafts/another.md", result.Message, StringComparison.Ordinal);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task BatchPublishStopsIfGitHubReturnsTheWrongDraftBlob()
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """{"path":"drafts/one.md","type":"blob","sha":"blob-1"}""");
+        handler.Enqueue(HttpStatusCode.OK, Blob("wrong-version", "Unseen article"));
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
+
+        MarkazorBatchPublishResult result = await editor.PublishDraftsAsync([Selected()], TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("drafts/one.md", result.Message, StringComparison.Ordinal);
+        Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+    }
+
+    [Fact]
     public async Task BatchPublishRejectsUnknownVersionOrDifferentTargetWithoutMakingRequests()
     {
         using EditorHandler handler = new();
@@ -878,6 +911,35 @@ public sealed class MarkazorEditorServiceTests
         Assert.Equal("deleted-in-commit", result.CommitSha);
     }
 
+    [Theory]
+    [InlineData("""{"path":"posts/other.md","sha":"remote","encoding":"base64","content":"SGVsbG8h"}""")]
+    [InlineData("""{"path":"posts/hello.md","sha":"remote","encoding":"base64","content":"!"}""")]
+    [InlineData("""{"path":"posts/hello.md","sha":"remote","encoding":"base64"}""")]
+    [InlineData("broken JSON")]
+    [InlineData(null)]
+    public async Task DeleteConflictNeverOffersAnUnverifiedFileForComparison(string? remote)
+    {
+        using EditorHandler handler = new();
+        handler.Enqueue(HttpStatusCode.Conflict, """{"message":"sha mismatch"}""");
+        if (remote is null)
+        {
+            handler.FailContentRead = true;
+        }
+        else
+        {
+            handler.Enqueue(HttpStatusCode.OK, remote);
+        }
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
+
+        MarkazorEditorOperationResult result = await editor.DeleteAsync(
+            "posts/hello.md", "old", TestContext.Current.CancellationToken);
+
+        Assert.Equal(MarkazorGitHubClientResultKind.Conflict, result.Kind);
+        Assert.Null(result.Conflict);
+        Assert.Equal([HttpMethod.Delete, HttpMethod.Get], handler.Methods);
+    }
+
     [Fact]
     public async Task DeleteConflictReturnsLatestShaForExplicitSecondDelete()
     {
@@ -1232,6 +1294,8 @@ public sealed class MarkazorEditorServiceTests
 
         public List<RecordedRequest> Requests { get; } = [];
 
+        public bool FailContentRead { get; set; }
+
         public void Enqueue(HttpStatusCode statusCode, string body)
         {
             responses.Enqueue((statusCode, body));
@@ -1249,6 +1313,11 @@ public sealed class MarkazorEditorServiceTests
                 request.Method,
                 request.RequestUri ?? new Uri("about:blank"),
                 requestBody));
+            if (FailContentRead && request.Method == HttpMethod.Get)
+            {
+                throw new HttpRequestException("offline");
+            }
+
             (HttpStatusCode statusCode, string responseBody) = responses.Dequeue();
 
             return new HttpResponseMessage(statusCode)
