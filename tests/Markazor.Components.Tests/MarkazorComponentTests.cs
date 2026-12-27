@@ -920,6 +920,157 @@ public sealed class MarkazorComponentTests
         });
     }
 
+    private static IRenderedComponent<StudioWriterPanel> RenderWriter(BunitContext context, FakeEditor editor, FakeCatalog? catalog = null)
+    {
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        context.Services.AddSingleton<IMarkazorClientSession>(new FakeSession());
+        context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
+            new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
+        context.Services.AddSingleton<IMarkazorContentCatalog>(catalog ?? new FakeCatalog());
+        context.Services.AddSingleton<IMarkazorEditorService>(editor);
+        IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
+        component.WaitForAssertion(() => Assert.NotEmpty(component.FindAll(".markazor-document-actions")));
+        return component;
+    }
+
+    private static AngleSharp.Dom.IElement WriterButton(IRenderedComponent<StudioWriterPanel> component, string label) =>
+        component.FindAll("button").Single(button => button.TextContent.Trim() == label);
+
+    [Fact]
+    public void CancelDeleteFlushesLatestInputAndKeepsMetadata()
+    {
+        using BunitContext context = new();
+        context.JSInterop.SetupModule("./_content/Markazor/markazor-markdown-editor.js")
+            .Setup<string>("getValue", _ => true).SetResult("Not yet synchronized");
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(false);
+        FakeEditor editor = new();
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor);
+        GetMetadataInput(component, "Title").Input("Local title");
+        WriterButton(component, "Delete").Click();
+
+        string prompt = Assert.IsType<string>(Assert.Single(context.JSInterop.Invocations["confirm"]).Arguments[0]);
+        Assert.Contains("drafts/hello.md", prompt, StringComparison.Ordinal);
+        Assert.Contains("Unsaved", prompt, StringComparison.Ordinal);
+        Assert.Empty(editor.DeleteShas);
+        Assert.Equal("Local title", GetMetadataInput(component, "Title").GetAttribute("value"));
+        Assert.Equal("Not yet synchronized", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+    }
+
+    [Fact]
+    public async Task CancelDeleteKeepsPendingImageForSaving()
+    {
+        using BunitContext context = new();
+        var module = context.JSInterop.SetupModule("./_content/Markazor/markazor-markdown-editor.js");
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(false);
+        FakeEditor editor = new() { SaveSucceeds = true };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor);
+        IRenderedComponent<MarkazorMarkdownEditor> field = component.FindComponent<MarkazorMarkdownEditor>();
+        await component.InvokeAsync(() => field.Instance.NotifyImageFile(
+            "sample.png", "image/png", [1, 2, 3], field.Instance.DocumentKey));
+        string inserted = Assert.IsType<string>(Assert.Single(module.Invocations["insertText"]).Arguments[1]);
+        module.Setup<string>("getValue", _ => true).SetResult("Draft body\n" + inserted);
+
+        await WriterButton(component, "Delete").ClickAsync(new());
+        string prompt = Assert.IsType<string>(Assert.Single(context.JSInterop.Invocations["confirm"]).Arguments[0]);
+        Assert.Contains("Pending images to discard: 1", prompt, StringComparison.Ordinal);
+        Assert.Empty(editor.DeleteShas);
+
+        await WriterButton(component, "Save").ClickAsync(new());
+        Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<MarkazorEditorAsset>>(editor.LastSavedAssets));
+    }
+
+    [Fact]
+    public void DeleteConflictRequiresLoadingTheComparedVersionAndConfirmingAgain()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(true);
+        FakeEditor editor = new()
+        {
+            NextDelete = new(false, "Changed", MarkazorGitHubClientResultKind.Conflict,
+                new("drafts/hello.md", "", "Remote work", "next-sha")),
+        };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor);
+        WriterButton(component, "Delete").Click();
+
+        Assert.Contains("Remote work", component.Find(".markazor-conflict").TextContent, StringComparison.Ordinal);
+        Assert.True(WriterButton(component, "Delete").HasAttribute("disabled"));
+        Assert.Equal("draft-sha", Assert.Single(editor.DeleteShas));
+        WriterButton(component, "Use GitHub version").Click();
+        WriterButton(component, "Delete").Click();
+
+        Assert.Equal(["draft-sha", "next-sha"], editor.DeleteShas);
+        Assert.Equal(2, context.JSInterop.Invocations["confirm"].Count);
+        Assert.Empty(component.FindAll(".markazor-document-actions"));
+    }
+
+    [Fact]
+    public void FailedDeleteOfPublishedArticlePreservesLocalWork()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(true);
+        FakeEditor editor = new() { DeleteException = new HttpRequestException("Network failure") };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor,
+            new FakeCatalog([ContentEntry("posts/hello.md", "Hello", isDraft: false, sha: "draft-sha")]));
+        component.Find(".markazor-editor-textarea").Input("Keep this text");
+        WriterButton(component, "Delete").Click();
+
+        string prompt = Assert.IsType<string>(Assert.Single(context.JSInterop.Invocations["confirm"]).Arguments[0]);
+        Assert.Contains("published article posts/hello.md", prompt, StringComparison.Ordinal);
+        Assert.Contains("did not confirm", component.Markup, StringComparison.Ordinal);
+        Assert.Equal("Keep this text", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+        Assert.False(WriterButton(component, "Save").HasAttribute("disabled"));
+    }
+
+    [Fact]
+    public void PublishConflictComparesBothVersionsAndOnlySavesAgainstTheReviewedSha()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(false);
+        FakeEditor editor = new()
+        {
+            PublishTask = Task.FromResult(new MarkazorEditorOperationResult<MarkazorEditorDocument>(
+                false, null, "Changed", MarkazorGitHubClientResultKind.Conflict,
+                new("drafts/hello.md", "Local work", "Remote work", "reviewed-sha"))),
+        };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor);
+        component.Find(".markazor-editor-textarea").Input("Local work");
+        WriterButton(component, "Publish").Click();
+        Assert.Contains("Local work", component.Find(".markazor-conflict").TextContent, StringComparison.Ordinal);
+        Assert.Contains("Remote work", component.Find(".markazor-conflict").TextContent, StringComparison.Ordinal);
+        WriterButton(component, "Use GitHub version").Click();
+        Assert.Equal("Local work", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+
+        WriterButton(component, "Save editor over latest").Click();
+        Assert.Equal("reviewed-sha", editor.LastSavedSha);
+        Assert.Equal("drafts/hello.md", editor.LastSavedPath);
+        Assert.Equal(1, editor.PublishCount);
+        Assert.Contains("Remote edit", component.Find(".markazor-conflict").TextContent, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(MarkazorGitHubClientResultKind.NotFound)]
+    [InlineData(MarkazorGitHubClientResultKind.Conflict)]
+    public void MissingSourceOrOccupiedDestinationOffersNewDraftWithoutOverwriting(MarkazorGitHubClientResultKind kind)
+    {
+        using BunitContext context = new();
+        FakeEditor editor = new()
+        {
+            PublishTask = Task.FromResult(new MarkazorEditorOperationResult<MarkazorEditorDocument>(false, null, "Unavailable", kind)),
+            SaveSucceeds = true,
+        };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor);
+        component.Find(".markazor-editor-textarea").Input("Keep this text");
+        WriterButton(component, "Publish").Click();
+        Assert.Empty(component.FindAll(".markazor-conflict"));
+        WriterButton(component, "Create draft copy").Click();
+        Assert.Null(editor.LastSavedPath);
+        WriterButton(component, "Save").Click();
+        Assert.NotEqual("drafts/hello.md", editor.LastSavedPath);
+        Assert.StartsWith("drafts/", editor.LastSavedPath, StringComparison.Ordinal);
+        Assert.Null(editor.LastSavedSha);
+        Assert.Contains("Keep this text", editor.LastSavedMarkdown, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task EditorShowsSavingBeforeFlushingAndAllowsConflictRecovery()
     {
@@ -1728,12 +1879,26 @@ public sealed class MarkazorComponentTests
                 new MarkazorEditorConflict(path, markdown, "Remote edit", "remote-sha")));
         }
 
+        public List<string?> DeleteShas { get; } = [];
+
+        public MarkazorEditorOperationResult? NextDelete { get; set; }
+
+        public HttpRequestException? DeleteException { get; init; }
+
         public Task<MarkazorEditorOperationResult> DeleteAsync(
             string path,
             string? sha,
             CancellationToken cancellationToken = default)
         {
-            throw new NotSupportedException();
+            DeleteShas.Add(sha);
+            if (DeleteException is not null)
+            {
+                return Task.FromException<MarkazorEditorOperationResult>(DeleteException);
+            }
+
+            MarkazorEditorOperationResult result = NextDelete ?? new(true, null);
+            NextDelete = null;
+            return Task.FromResult(result);
         }
 
         public Task<MarkazorEditorOperationResult<MarkazorEditorDocument>> PublishDraftAsync(

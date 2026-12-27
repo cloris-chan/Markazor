@@ -202,7 +202,7 @@
                         </div>
                         <label class="markazor-field markazor-path-field">
                             <span>Path</span>
-                            <input value="@documentPath" @oninput="OnDocumentPathInput" disabled="@(!isNewDocument || IsBusy)" />
+                            <input value="@documentPath" @oninput="OnDocumentPathInput" disabled="@(!isNewDocument || IsBusy || conflict is not null)" />
                         </label>
                         <div class="markazor-metadata-secondary">
                             <label class="markazor-field markazor-date-field">
@@ -251,7 +251,7 @@
                             <h2>GitHub changed this file</h2>
                             <span class="markazor-status-pill is-waiting">Conflict</span>
                         </div>
-                        <p class="markazor-muted">Choose the remote version, or save the current editor text over the latest GitHub revision.</p>
+                    <p class="markazor-muted">Compare both versions of @conflict.Path. Saving over this revision does not publish a draft.</p>
                         <div class="markazor-conflict-grid">
                             <label class="markazor-field">
                                 <span>Current editor</span>
@@ -263,11 +263,18 @@
                             </label>
                         </div>
                         <div class="markazor-actions">
-                            <button type="button" @onclick="UseRemoteAsync" disabled="@IsBusy">Use GitHub version</button>
-                            <button type="button" @onclick="SaveLocalOverLatestAsync" disabled="@IsBusy">@(operation == WriterOperation.Saving ? "Saving..." : "Save editor over latest")</button>
+                        <button type="button" @onclick="UseRemoteAsync" disabled="@IsBusy">Use GitHub version</button>
+                        <button type="button" @onclick="SaveLocalOverLatestAsync" disabled="@(!CanSaveReviewedVersion)">@(operation == WriterOperation.Saving ? "Saving..." : "Save editor over latest")</button>
+                        <button type="button" @onclick="CreateDraftCopyAsync" disabled="@IsBusy">Create draft copy</button>
                         </div>
                     </section>
                 }
+            else if (offerDraftCopy)
+            {
+                <div class="markazor-actions">
+                    <button type="button" @onclick="CreateDraftCopyAsync" disabled="@IsBusy">Create draft copy</button>
+                </div>
+            }
             }
         </section>
     </section>
@@ -295,7 +302,7 @@
     private IReadOnlyList<PendingEditorAsset>? referencedPendingAssets;
     private IReadOnlyDictionary<string, string>? imageSources;
     private string? sha;
-    private string? pendingDeleteSha;
+    private bool offerDraftCopy;
     private string? message;
     private WriterOperation operation;
     private bool isNewDocument;
@@ -341,9 +348,14 @@
 
     private bool CanWrite => !isLocalPreview && !IsBusy && Session.IsAuthenticated && diagnostics?.Ready == true;
 
-    private bool CanSave => CanWrite && HasDocument && metadata.HasRequiredValues && !string.IsNullOrWhiteSpace(BodyMarkdown);
+    private bool CanSave => CanWrite && HasDocument && conflict is null && HasSavableContent;
 
-    private bool CanDelete => CanWrite && HasDocument && !isNewDocument && (!string.IsNullOrWhiteSpace(sha) || !string.IsNullOrWhiteSpace(pendingDeleteSha));
+    private bool HasSavableContent => metadata.HasRequiredValues && !string.IsNullOrWhiteSpace(BodyMarkdown);
+
+    private bool CanSaveReviewedVersion => CanWrite && HasSavableContent && conflict is { } remote
+        && remote.Path == documentPath && !string.IsNullOrWhiteSpace(remote.RemoteSha);
+
+    private bool CanDelete => CanWrite && HasDocument && conflict is null && !isNewDocument && !string.IsNullOrWhiteSpace(sha);
 
     private bool CanPublish => CanSave && IsDraftPath(documentPath);
 
@@ -363,8 +375,7 @@
 
     private string DirtyText => IsDirty ? "Unsaved" : "Saved";
 
-    private string DeleteText => operation == WriterOperation.Deleting ? "Deleting..."
-        : pendingDeleteSha is null ? "Delete" : "Delete latest version";
+    private string DeleteText => operation == WriterOperation.Deleting ? "Deleting..." : "Delete";
 
     private string? OperationText => operation switch
     {
@@ -445,6 +456,10 @@
         try
         {
             await action().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            SetError("GitHub did not confirm the operation. Check the repository before retrying. Your editor contents are still available.");
         }
         finally
         {
@@ -554,14 +569,13 @@
 
     private Task SaveAsync() => CanSave ? SaveDocumentAsync(sha) : Task.CompletedTask;
 
-    private Task SaveLocalOverLatestAsync() => CanWrite && conflict is not null
+    private Task SaveLocalOverLatestAsync() => CanSaveReviewedVersion && conflict is not null
         ? SaveDocumentAsync(conflict.RemoteSha)
         : Task.CompletedTask;
 
     private Task SaveDocumentAsync(string? expectedSha) => RunOperationAsync(WriterOperation.Saving, async () =>
     {
         await FlushEditorAsync().ConfigureAwait(false);
-        pendingDeleteSha = null;
         MarkazorEditorOperationResult<MarkazorEditorDocument> result = await Editor.SaveAsync(
             documentPath,
             CurrentMarkdown,
@@ -583,10 +597,33 @@
         }
         else
         {
-            conflict = result.Conflict;
-            SetError(result.Message ?? "Unable to save file.");
+            ShowWriteFailure(result.Kind, result.Conflict, result.Message ?? "Unable to save file.");
         }
     }
+
+    private void ShowWriteFailure(MarkazorGitHubClientResultKind? kind, MarkazorEditorConflict? remote, string description)
+    {
+        conflict = remote;
+        offerDraftCopy = kind is MarkazorGitHubClientResultKind.Conflict or MarkazorGitHubClientResultKind.NotFound;
+        SetError(offerDraftCopy && remote is null
+            ? $"{description} No remote version is available for comparison. Refresh or create a draft copy."
+            : description);
+    }
+
+    private Task CreateDraftCopyAsync() => RunOperationAsync(WriterOperation.CreatingDraft, async () =>
+    {
+        await FlushEditorAsync().ConfigureAwait(false);
+        metadata.IsDraft = true;
+        metadata.Slug = CreateDefaultDraftSlug(metadata.Title + " copy", CreateDraftTimestamp(DateTimeOffset.Now));
+        documentPath = CreateDraftPath(metadata.Slug);
+        sha = null;
+        isNewDocument = true;
+        conflict = null;
+        offerDraftCopy = false;
+        documentSlugFollowsTitle = false;
+        documentPathFollowsSlug = true;
+        SetSuccess("Draft copy ready. Check its path, then save it to GitHub.");
+    });
 
     private Task DeleteAsync()
     {
@@ -597,10 +634,26 @@
 
         return RunOperationAsync(WriterOperation.Deleting, async () =>
         {
+            await FlushEditorAsync().ConfigureAwait(false);
             string deletedPath = documentPath;
-            MarkazorEditorOperationResult result = await Editor.DeleteAsync(
-                documentPath,
-                pendingDeleteSha ?? sha).ConfigureAwait(false);
+            string target = IsDraftPath(deletedPath) ? "draft" : "published article";
+            string prompt = $"Delete the {target} {deletedPath} from GitHub?";
+            if (IsDirty)
+            {
+                prompt += " Unsaved text and document details will be lost.";
+            }
+
+            if (ReferencedPendingAssetCount > 0)
+            {
+                prompt += $" Pending images to discard: {ReferencedPendingAssetCount}.";
+            }
+
+            if (!await JavaScript.InvokeAsync<bool>("confirm", [prompt]).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            MarkazorEditorOperationResult result = await Editor.DeleteAsync(deletedPath, sha).ConfigureAwait(false);
 
             if (result.Succeeded)
             {
@@ -611,10 +664,9 @@
             }
             else
             {
-                pendingDeleteSha = result.Conflict?.RemoteSha;
-                SetError(result.Conflict is null
+                ShowWriteFailure(result.Kind, result.Conflict, result.Conflict is null
                     ? result.Message ?? "Unable to delete file."
-                    : "The file changed on GitHub. Delete again to remove the latest version.");
+                    : "This file changed on GitHub. Review and load the GitHub version before confirming another deletion.");
             }
         });
     }
@@ -646,7 +698,7 @@
             }
             else
             {
-                SetError(result.Message ?? "Unable to publish draft.");
+                ShowWriteFailure(result.Kind, result.Conflict, result.Message ?? "Unable to publish draft.");
             }
         });
     }
@@ -717,6 +769,12 @@
 
         return RunOperationAsync(WriterOperation.OpeningArticle, async () =>
         {
+            if (!await ConfirmDiscardAsync().ConfigureAwait(false))
+            {
+                return;
+            }
+
+            Catalog.UpsertDocument(remote.Path, remote.RemoteMarkdown, remote.RemoteSha);
             await ApplyDocumentAsync(
                 new MarkazorEditorDocument(remote.Path, remote.RemoteMarkdown, remote.RemoteSha),
                 isNew: false).ConfigureAwait(false);
@@ -738,7 +796,7 @@
         sha = document.Sha;
         isNewDocument = isNew;
         conflict = null;
-        pendingDeleteSha = null;
+        offerDraftCopy = false;
 
         if (string.IsNullOrWhiteSpace(document.Path))
         {
@@ -797,7 +855,8 @@
             string nextSlug = CreateDocumentDefaultSlug(metadata.Title);
             metadata.Slug = nextSlug;
 
-            if (isNewDocument && (documentPathFollowsSlug || string.Equals(NormalizePathOrEmpty(documentPath), previousDefaultPath, StringComparison.Ordinal)))
+            if (isNewDocument && conflict is null
+                && (documentPathFollowsSlug || string.Equals(NormalizePathOrEmpty(documentPath), previousDefaultPath, StringComparison.Ordinal)))
             {
                 documentPathFollowsSlug = true;
                 documentPath = CreateDraftPath(nextSlug);
@@ -810,7 +869,7 @@
         metadata.Slug = args.Value?.ToString() ?? string.Empty;
         documentSlugFollowsTitle = IsSameSlug(metadata.Slug, CreateDocumentDefaultSlug(metadata.Title));
 
-        if (isNewDocument && documentPathFollowsSlug)
+        if (isNewDocument && conflict is null && documentPathFollowsSlug)
         {
             documentPath = CreateDraftPath(metadata.Slug);
         }
@@ -1086,10 +1145,18 @@
     private async Task<bool> ConfirmDiscardAsync()
     {
         await FlushEditorAsync().ConfigureAwait(false);
-        return !IsDirty
-            || await JavaScript.InvokeAsync<bool>(
-                "confirm",
-                ["Discard the unsaved editor changes?"]).ConfigureAwait(false);
+        if (!IsDirty)
+        {
+            return true;
+        }
+
+        string warning = $"Discard unsaved text and document details for {documentPath}?";
+        if (ReferencedPendingAssetCount > 0)
+        {
+            warning += $" Pending images to discard: {ReferencedPendingAssetCount}.";
+        }
+
+        return await JavaScript.InvokeAsync<bool>("confirm", [warning]).ConfigureAwait(false);
     }
 
     private string GetArticleButtonClass(MarkazorContentEntry entry)

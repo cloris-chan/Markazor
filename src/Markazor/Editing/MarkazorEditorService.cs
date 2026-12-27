@@ -181,7 +181,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
                 return new MarkazorEditorOperationResult<MarkazorEditorDocument>(
                     false,
                     null,
-                    "The file was not found on GitHub.",
+                    $"Draft {normalizedDraftPath} was removed on GitHub.",
                     MarkazorGitHubClientResultKind.NotFound);
             }
 
@@ -519,7 +519,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
     {
         MarkazorGitHubClientResult<MarkazorGitHubContentFile> remote = await session.ExecuteGitHubAsync((client, token, tokenCancellation) => client.ReadFileAsync(path, token, cancellationToken: tokenCancellation), cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        return remote.Succeeded && remote.Value is not null
+        return remote.Succeeded && remote.Value is not null && !string.IsNullOrWhiteSpace(remote.Value.Sha)
             ? new MarkazorEditorConflict(remote.Value.Path, localMarkdown, remote.Value.ContentText, remote.Value.Sha)
             : null;
     }
@@ -564,7 +564,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
 
     private static string DescribeConflict()
     {
-        return "The file changed on GitHub. Compare the remote version before continuing.";
+        return "GitHub rejected this revision. Review the current file before continuing.";
     }
     private static IReadOnlyList<MarkazorEditorAsset> GetReferencedAssets(
         string markdown,
