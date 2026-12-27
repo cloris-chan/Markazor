@@ -16,6 +16,72 @@ public sealed class MarkazorEditorServiceTests
     private static MarkazorDraftSelection Selected(string path = "drafts/one.md", string sha = "blob-1") =>
         new(new MarkazorRepositoryStatus("owner", "repo", "main"), path, sha);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublicationResolvesNestedBlobVersionsFromTheCreatedTreeBeforeAdvancingTheBranch(bool batch)
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """
+            {"path":"drafts/one.md","type":"blob","sha":"blob-1"},
+            {"path":"drafts/two.md","type":"blob","sha":"blob-2"}
+            """);
+        if (batch)
+        {
+            handler.Enqueue(HttpStatusCode.OK, Blob("blob-1", "One"));
+            handler.Enqueue(HttpStatusCode.OK, Blob("blob-2", "Two"));
+        }
+
+        handler.Enqueue(HttpStatusCode.Created, """
+            {"sha":"new-tree","tree":[{"path":"posts","type":"tree","sha":"posts-tree"}]}
+            """);
+        handler.Enqueue(HttpStatusCode.OK, """
+            {"sha":"new-tree","tree":[{"path":"posts/one.md","type":"blob","sha":"post-1"},{"path":"posts/two.md","type":"blob","sha":"post-2"}]}
+            """);
+        handler.Enqueue(HttpStatusCode.Created, """{"sha":"new-commit"}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"ref":"refs/heads/main","object":{"sha":"new-commit","type":"commit"}}""");
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        if (batch)
+        {
+            MarkazorBatchPublishResult result = await editor.PublishDraftsAsync([Selected(), Selected("drafts/two.md", "blob-2")], ct);
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal("new-commit", result.CommitSha);
+            Assert.Equal(["post-1", "post-2"], result.PublishedDocuments.Select(document => document.Sha));
+        }
+        else
+        {
+            MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.PublishDraftAsync(
+                "drafts/one.md", "One", "blob-1", cancellationToken: ct);
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal("new-commit", result.CommitSha);
+            Assert.Equal("post-1", result.Value?.Sha);
+        }
+
+        Assert.Single(handler.Requests, request => request.Uri.PathAndQuery.EndsWith("/git/trees/new-tree?recursive=1", StringComparison.Ordinal));
+        Assert.Single(handler.Requests, request => request.Method == HttpMethod.Patch);
+    }
+
+    [Fact]
+    public async Task PublicationDoesNotAdvanceTheBranchIfNewFileVersionsCannotBeVerified()
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, "");
+        handler.Enqueue(HttpStatusCode.Created, """{"sha":"new-tree","tree":[]}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"sha":"new-tree","tree":[],"truncated":true}""");
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
+
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.PublishDraftAsync(
+            "drafts/one.md", "One", null, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("versions", result.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Patch
+            || request.Uri.AbsolutePath.EndsWith("/git/commits", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task BatchPublishCreatesOneAtomicCommitForAllDrafts()
     {

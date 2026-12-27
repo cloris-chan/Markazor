@@ -330,7 +330,10 @@ async function fixtureRepository(context, origin) {
         if (entry.sha === null) staged.delete(entry.path);
         else staged.set(entry.path, entry.sha || addBlob(entry.content));
       }
-      return respond(tree('candidate', staged), 201);
+      return respond({ sha: 'candidate', tree: [{ path: 'posts', type: 'tree', sha: 'posts-tree' }] }, 201);
+    }
+    if (method === 'GET' && endpoint === 'git/trees/candidate' && url.searchParams.get('recursive') === '1') {
+      return respond(tree('candidate', staged));
     }
     if (method === 'POST' && endpoint === 'git/commits' && input.parents[0] === git.head && input.tree === 'candidate') {
       candidate = (git.commits === 0 ? 'b' : 'c').repeat(40);

@@ -267,11 +267,7 @@ public sealed class MarkazorEditorService(
             return new(false, null, Describe(write), write.Kind, updateConflict);
         }
 
-        string? publishedSha = write.Value.Tree.Entries
-            .FirstOrDefault(entry => string.Equals(entry.Path, publishedPath, StringComparison.Ordinal)
-                && string.Equals(entry.Type, "blob", StringComparison.Ordinal))
-            ?.Sha;
-        MarkazorEditorDocument document = new(publishedPath, publishedMarkdown, publishedSha);
+        MarkazorEditorDocument document = new(publishedPath, publishedMarkdown, write.Value.InlineBlobShas[publishedPath]);
         if (removeDraft)
         {
             catalog.Remove(normalizedDraftPath);
@@ -521,15 +517,10 @@ public sealed class MarkazorEditorService(
             return FailedBatch(write, attempt, retryable: write.Kind == MarkazorGitHubClientResultKind.Conflict);
         }
 
-        Dictionary<string, string> createdShas = write.Value.Tree.Entries
-            .Where(static entry => string.Equals(entry.Type, "blob", StringComparison.Ordinal))
-            .ToDictionary(static entry => entry.Path, static entry => entry.Sha, StringComparer.Ordinal);
-
         for (int index = 0; index < publishedDocuments.Count; index++)
         {
             MarkazorEditorDocument document = publishedDocuments[index];
-            string? publishedSha = createdShas.GetValueOrDefault(document.Path);
-            document = document with { Sha = publishedSha };
+            document = document with { Sha = write.Value.InlineBlobShas[document.Path] };
             publishedDocuments[index] = document;
             catalog.Remove(drafts[index].Path);
             catalog.UpsertDocument(document.Path, document.Markdown, document.Sha);
