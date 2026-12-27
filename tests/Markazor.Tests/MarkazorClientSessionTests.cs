@@ -214,12 +214,12 @@ public sealed class MarkazorClientSessionTests
         MarkazorSettingsSyncService settingsSync = new(session);
         CancellationToken testCancellationToken = TestContext.Current.CancellationToken;
 
-        MarkazorSettingsSyncResult result = await settingsSync.SaveAsync(settings, cancellationToken: testCancellationToken);
+        MarkazorSettingsSyncResult result = await settingsSync.SaveAsync(settings, expected: null, cancellationToken: testCancellationToken);
 
         Assert.True(result.Succeeded);
         Assert.Equal("settings-commit", result.CommitSha);
         Assert.Contains(
-            "/repos/target-owner/target-repo/contents/public/markazor.settings.json?ref=trunk",
+            "/repos/target-owner/target-repo/git/trees/tree-1?recursive=1",
             handler.GitHubRequestPaths,
             StringComparer.Ordinal);
         Assert.Contains(
@@ -266,7 +266,7 @@ public sealed class MarkazorClientSessionTests
         MarkazorSettingsSyncService settingsSync = new(session);
         CancellationToken testCancellationToken = TestContext.Current.CancellationToken;
 
-        MarkazorSettingsSyncResult result = await settingsSync.SaveAsync(settings, cancellationToken: testCancellationToken);
+        MarkazorSettingsSyncResult result = await settingsSync.SaveAsync(settings, expected: null, cancellationToken: testCancellationToken);
 
         Assert.True(result.Succeeded);
         Assert.Null(result.CommitSha);
@@ -287,13 +287,15 @@ public sealed class MarkazorClientSessionTests
         MarkazorSettingsSyncService settingsSync = new(session);
         CancellationToken testCancellationToken = TestContext.Current.CancellationToken;
 
+        MarkazorSettingsSyncResult loaded = await settingsSync.LoadAsync(Target, testCancellationToken);
         MarkazorSettingsSyncResult result = await settingsSync.SaveAsync(
-            settings,
+            settings, loaded.Version,
             new MarkazorSettingsAsset(MarkazorRepositoryPaths.SiteIconPath, "image/png", CreateTinyPngBytes()),
             testCancellationToken);
 
         Assert.True(result.Succeeded);
         Assert.Equal("settings-icon-commit", result.CommitSha);
+        Assert.Equal(new MarkazorSettingsVersion(Target, "settings-blob", "icon-blob"), result.Version);
         Assert.Contains(handler.GitHubRequestBodies, body => body.Contains("\"content\":\"iVBORw0KGgo", StringComparison.Ordinal));
         string treeBody = Assert.Single(handler.GitHubRequestBodies, body => body.Contains("\"path\":\"assets/site-icon.png\"", StringComparison.Ordinal));
         Assert.Contains("\"path\":\"public/markazor.settings.json\"", treeBody, StringComparison.Ordinal);
@@ -316,12 +318,109 @@ public sealed class MarkazorClientSessionTests
         CancellationToken testCancellationToken = TestContext.Current.CancellationToken;
 
         MarkazorSettingsSyncResult result = await settingsSync.SaveAsync(
-            settings,
+            settings, null,
             new MarkazorSettingsAsset(MarkazorRepositoryPaths.SiteIconPath, "image/png", new byte[] { 1, 2, 3 }),
             testCancellationToken);
 
         Assert.False(result.Succeeded);
         Assert.Equal("Site icon must be a valid PNG file.", result.Message);
+        Assert.Empty(handler.GitHubRequestBodies);
+    }
+
+    private static MarkazorRepositoryStatus Target { get; } = new("target-owner", "target-repo", "trunk");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SettingsSyncStopsIfFileWasChangedOrCreatedAfterOpening(bool alreadyExisted)
+    {
+        using SessionHandler handler = new()
+        {
+            SettingsReadStatus = alreadyExisted ? HttpStatusCode.OK : HttpStatusCode.NotFound,
+            SettingsReadContent = """{"site":{"description":"Original"}}""",
+        };
+        using HttpClient http = new(handler) { BaseAddress = new Uri("https://markazor.test/") };
+        using MarkazorClientSession session = new(http);
+        MarkazorSettingsSyncService sync = new(session);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        MarkazorSettingsSyncResult loaded = await sync.LoadAsync(Target, ct);
+
+        Assert.True(loaded.Succeeded);
+        Assert.Equal(alreadyExisted ? "Original" : null, loaded.Settings?.Site.Description);
+        Assert.Equal(alreadyExisted ? "settings-sha" : null, loaded.Version?.SettingsSha);
+        handler.SettingsReadStatus = HttpStatusCode.OK;
+        handler.SettingsSha = "changed";
+        handler.SettingsReadContent = """{"site":{"description":"Changed in another tab"}}""";
+        MarkazorSettingsSyncResult result = await sync.SaveAsync(CreateDraftSettings(), loaded.Version, cancellationToken: ct);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(MarkazorGitHubClientResultKind.Conflict, result.Kind);
+        Assert.Equal("Changed in another tab", result.Settings?.Site.Description);
+        Assert.Equal("changed", result.Version?.SettingsSha);
+        Assert.Contains("/repos/target-owner/target-repo/contents/public/markazor.settings.json?ref=commit-1", handler.GitHubRequestPaths);
+        Assert.Empty(handler.LastSettingsWriteBody);
+        Assert.Empty(handler.GitHubRequestBodies);
+    }
+
+    [Fact]
+    public async Task SettingsSyncChecksBothFilesForIconButLeavesChangedIconAloneOnTextOnlyUpdates()
+    {
+        using SessionHandler handler = new();
+        using HttpClient http = new(handler) { BaseAddress = new Uri("https://markazor.test/") };
+        using MarkazorClientSession session = new(http);
+        MarkazorSettingsSyncService sync = new(session);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        MarkazorSettingsVersion? expected = (await sync.LoadAsync(Target, ct)).Version;
+        handler.IconSha = "another-icon";
+
+        MarkazorSettingsSyncResult withIcon = await sync.SaveAsync(CreateDraftSettings(), expected,
+            new MarkazorSettingsAsset(MarkazorRepositoryPaths.SiteIconPath, "image/png", CreateTinyPngBytes()), ct);
+        Assert.Equal(MarkazorGitHubClientResultKind.Conflict, withIcon.Kind);
+        Assert.Equal("another-icon", withIcon.Version?.IconSha);
+        Assert.Empty(handler.GitHubRequestBodies);
+        Assert.Empty(handler.LastSettingsWriteBody);
+
+        MarkazorSettingsSyncResult textOnly = await sync.SaveAsync(CreateDraftSettings(), expected, cancellationToken: ct);
+        Assert.True(textOnly.Succeeded);
+        Assert.Equal("saved-settings-sha", textOnly.Version?.SettingsSha);
+        Assert.Contains("\"sha\":\"settings-sha\"", handler.LastSettingsWriteBody, StringComparison.Ordinal);
+        Assert.Empty(handler.GitHubRequestBodies);
+    }
+
+    [Fact]
+    public async Task SettingsSyncDoesNotTransferAnOldBaselineToAnotherBranchOrTreatReadFailureAsAbsence()
+    {
+        using SessionHandler handler = new();
+        using HttpClient http = new(handler) { BaseAddress = new Uri("https://markazor.test/") };
+        using MarkazorClientSession session = new(http);
+        MarkazorSettingsSyncService sync = new(session);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        MarkazorSettingsVersion other = new(Target with { DefaultBranch = "main" }, "settings-sha", "icon-sha");
+        MarkazorSettingsSyncResult changedTarget = await sync.SaveAsync(CreateDraftSettings(), other, cancellationToken: ct);
+        Assert.Equal(MarkazorGitHubClientResultKind.Conflict, changedTarget.Kind);
+
+        handler.SettingsReadStatus = HttpStatusCode.Forbidden;
+        MarkazorSettingsSyncResult denied = await sync.SaveAsync(CreateDraftSettings(), null, cancellationToken: ct);
+        Assert.Equal(MarkazorGitHubClientResultKind.Forbidden, denied.Kind);
+        Assert.Empty(handler.LastSettingsWriteBody);
+        Assert.Empty(handler.GitHubRequestBodies);
+    }
+
+    [Theory]
+    [InlineData(true, "{}")]
+    [InlineData(false, "{")]
+    public async Task SettingsSyncStopsOnIncompleteTreeOrInvalidSettings(bool truncated, string json)
+    {
+        using SessionHandler handler = new() { Truncated = truncated, SettingsReadContent = json };
+        using HttpClient http = new(handler) { BaseAddress = new Uri("https://markazor.test/") };
+        using MarkazorClientSession session = new(http);
+        MarkazorSettingsSyncService sync = new(session);
+        MarkazorSettingsSyncResult result = await sync.SaveAsync(
+            CreateDraftSettings(), null, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Null(result.Version);
+        Assert.Empty(handler.LastSettingsWriteBody);
         Assert.Empty(handler.GitHubRequestBodies);
     }
 
@@ -354,9 +453,15 @@ public sealed class MarkazorClientSessionTests
     {
         public HttpStatusCode FirstGitHubStatus { get; init; } = HttpStatusCode.OK;
 
-        public HttpStatusCode SettingsReadStatus { get; init; } = HttpStatusCode.OK;
+        public HttpStatusCode SettingsReadStatus { get; set; } = HttpStatusCode.OK;
 
-        public string SettingsReadContent { get; init; } = "{}";
+        public string SettingsReadContent { get; set; } = "{}";
+
+        public string SettingsSha { get; set; } = "settings-sha";
+
+        public string IconSha { get; set; } = "icon-sha";
+
+        public bool Truncated { get; init; }
 
         public string? SetupStatusBody { get; init; }
 
@@ -485,6 +590,20 @@ public sealed class MarkazorClientSessionTests
                         : """{"message":"request failed"}""");
             }
 
+            if (path.EndsWith("/repos/target-owner/target-repo/git/trees/tree-1", StringComparison.Ordinal))
+            {
+                GitHubRequestPaths.Add(GetPathAndQuery(request));
+                string settingsEntry = SettingsReadStatus == HttpStatusCode.NotFound
+                    ? string.Empty
+                    : $$"""{"path":"public/markazor.settings.json","type":"blob","sha":"{{SettingsSha}}"},""";
+                return Json(HttpStatusCode.OK, $$"""
+                    {"sha":"tree-1","truncated":{{(Truncated ? "true" : "false")}},"tree":[
+                      {{settingsEntry}}
+                      {"path":"assets/site-icon.png","type":"blob","sha":"{{IconSha}}"}
+                    ]}
+                    """);
+            }
+
             if (path.EndsWith("/repos/target-owner/target-repo/contents/public/markazor.settings.json", StringComparison.Ordinal))
             {
                 GitHubRequestPaths.Add(GetPathAndQuery(request));
@@ -496,7 +615,7 @@ public sealed class MarkazorClientSessionTests
                             ? $$"""
                               {
                                 "path":"public/markazor.settings.json",
-                                "sha":"settings-sha",
+                                "sha":"{{SettingsSha}}",
                                 "encoding":"base64",
                                 "content":"{{Convert.ToBase64String(Encoding.UTF8.GetBytes(SettingsReadContent))}}"
                               }
@@ -514,7 +633,7 @@ public sealed class MarkazorClientSessionTests
                     return Json(
                         HttpStatusCode.OK,
                         """
-                        {"content":{"path":"public/markazor.settings.json","sha":"settings-sha"},"commit":{"sha":"settings-commit"}}
+                            {"content":{"path":"public/markazor.settings.json","sha":"saved-settings-sha"},"commit":{"sha":"settings-commit"}}
                         """);
                 }
             }

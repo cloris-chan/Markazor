@@ -844,6 +844,52 @@ public sealed class MarkazorComponentTests
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SettingsLoadsGitHubAndKeepsLocalEditsUntilConflictIsResolved(bool useRemote)
+    {
+        using BunitContext context = new();
+        context.JSInterop.Mode = JSRuntimeMode.Loose;
+        FakeSession session = new();
+        MarkazorRepositoryStatus target = session.SetupStatus!.Repository;
+        MarkazorSettingsVersion first = new(target, "v1", "icon1");
+        MarkazorSettingsVersion latest = new(target, "v2", "icon2");
+        MarkazorSiteSettings remote = new()
+        {
+            Site = new() { Name = "Loaded from GitHub", Description = "Remote text", BaseUrls = [new Uri("https://site.example/")] },
+            GitHub = new() { ClientId = "test-client" },
+        };
+        FakeSettingsSyncService sync = new()
+        {
+            Loaded = new(true, null, null, Version: first, Settings: remote),
+            NextSave = new(false, null, "Changed on GitHub", MarkazorGitHubClientResultKind.Conflict, latest,
+                new MarkazorSiteSettings { Site = new() { Name = "New remote title" } }),
+        };
+        context.Services.AddSingleton<IMarkazorClientSession>(session);
+        context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
+            new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
+        context.Services.AddSingleton<IMarkazorSettingsSyncService>(sync);
+        IRenderedComponent<StudioSettingsPanel> component = context.Render<StudioSettingsPanel>();
+        component.WaitForAssertion(() => Assert.Equal("Loaded from GitHub", GetInput(component, "Site Title").GetAttribute("value")));
+        SetInput(component, "Site Title", "My title");
+        component.FindAll("button").Single(button => button.TextContent.Trim() == "Save Settings").Click();
+
+        Assert.Equal(first, sync.LastVersion);
+        Assert.Equal("My title", GetInput(component, "Site Title").GetAttribute("value"));
+        Assert.Contains("New remote title", component.Find(".markazor-conflict").TextContent, StringComparison.Ordinal);
+        Assert.True(component.FindAll("button").Single(button => button.TextContent.Trim() == "Save Settings").HasAttribute("disabled"));
+        component.FindAll("button").Single(button => button.TextContent.Trim() ==
+            (useRemote ? "Use GitHub settings" : "Keep my edits for review")).Click();
+        Assert.Empty(component.FindAll(".markazor-conflict"));
+        Assert.Equal(useRemote ? "New remote title" : "My title", GetInput(component, "Site Title").GetAttribute("value"));
+        if (!useRemote)
+        {
+            component.FindAll("button").Single(button => button.TextContent.Trim() == "Save Settings").Click();
+            Assert.Equal(latest, sync.LastVersion);
+        }
+    }
+
     [Fact]
     public void EditorRequiresGitHubBeforeShowingBuildIndexContent()
     {
@@ -1416,15 +1462,30 @@ public sealed class MarkazorComponentTests
 
         public MarkazorSettingsAsset? LastSiteIcon { get; private set; }
 
+        public MarkazorSettingsSyncResult? Loaded { get; init; }
+
+        public MarkazorSettingsSyncResult? NextSave { get; set; }
+
+        public MarkazorSettingsVersion? LastVersion { get; private set; }
+
+        public Task<MarkazorSettingsSyncResult> LoadAsync(MarkazorRepositoryStatus target, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(Loaded ?? new MarkazorSettingsSyncResult(true, null, null, Version: new(target, null, null)));
+        }
+
         public Task<MarkazorSettingsSyncResult> SaveAsync(
             MarkazorSiteSettings settings,
+            MarkazorSettingsVersion? expected,
             MarkazorSettingsAsset? siteIcon = null,
             CancellationToken cancellationToken = default)
         {
             LastSettings = settings;
             LastSiteIcon = siteIcon;
-
-            return Task.FromResult(new MarkazorSettingsSyncResult(true, "commit-sha", null));
+            LastVersion = expected;
+            MarkazorSettingsSyncResult result = NextSave ?? new(true, "commit-sha", null,
+                Version: new(new(settings.Repository.Owner, settings.Repository.Name, settings.Repository.DefaultBranch), "saved", null));
+            NextSave = null;
+            return Task.FromResult(result);
         }
     }
 

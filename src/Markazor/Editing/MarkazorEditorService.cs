@@ -250,7 +250,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
         }
 
         MarkazorRepositoryStatus target = session.SetupStatus!.Repository;
-        MarkazorRepositorySettings repository = new() { Owner = target.Owner, Name = target.Name, DefaultBranch = target.DefaultBranch };
+        MarkazorRepositorySettings repository = target.ToRepositorySettings();
         HashSet<string> paths = new(StringComparer.Ordinal);
         List<MarkazorDraftSelection> selection = new(drafts.Count);
         foreach (MarkazorDraftSelection draft in drafts)

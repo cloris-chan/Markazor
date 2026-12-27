@@ -10,71 +10,149 @@ public sealed class MarkazorSettingsSyncService(
 {
     private const string SettingsPath = MarkazorRepositoryPaths.SettingsPath;
 
+    public async Task<MarkazorSettingsSyncResult> LoadAsync(
+        MarkazorRepositoryStatus target, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        (MarkazorSettingsSyncResult result, _) = await ReadSettingsAsync(target, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task<(MarkazorSettingsSyncResult Result, MarkazorGitHubCommit? Head)> ReadSettingsAsync(
+        MarkazorRepositoryStatus target, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(target.Owner) || string.IsNullOrWhiteSpace(target.Name)
+            || string.IsNullOrWhiteSpace(target.DefaultBranch))
+        {
+            return (Failed("Repository setup is incomplete."), null);
+        }
+
+        MarkazorRepositorySettings repository = target.ToRepositorySettings();
+        MarkazorGitHubClientResult<MarkazorGitHubCommit> head = await session.ReadBranchAsync(repository, cancellationToken).ConfigureAwait(false);
+        if (!head.Succeeded || head.Value is null)
+        {
+            return (Failed(head), null);
+        }
+
+        MarkazorGitHubClientResult<MarkazorGitHubTree> tree = await session.ExecuteGitHubAsync(
+            (client, token, ct) => client.GetTreeAsync(head.Value.TreeSha, token, recursive: true, cancellationToken: ct),
+            repository, cancellationToken).ConfigureAwait(false);
+        if (!tree.Succeeded || tree.Value is null)
+        {
+            return (Failed(tree), null);
+        }
+
+        if (tree.Value.Truncated)
+        {
+            return (Failed("GitHub returned an incomplete file list. Refresh to check the settings and icon versions."), null);
+        }
+
+        MarkazorGitHubTreeEntry? file = tree.Value.Entries.FirstOrDefault(static entry => entry.Path == SettingsPath);
+        MarkazorGitHubTreeEntry? icon = tree.Value.Entries.FirstOrDefault(static entry => entry.Path == MarkazorRepositoryPaths.SiteIconPath);
+        if (file is not null && (file.Type != "blob" || string.IsNullOrWhiteSpace(file.Sha))
+            || icon is not null && (icon.Type != "blob" || string.IsNullOrWhiteSpace(icon.Sha)))
+        {
+            return (Failed("The repository settings or icon path does not identify a file."), null);
+        }
+
+        MarkazorSiteSettings? settings = null;
+        if (file is not null)
+        {
+            MarkazorGitHubClientResult<MarkazorGitHubContentFile> current = await session.ExecuteGitHubAsync(
+                (client, token, ct) => client.ReadFileAsync(SettingsPath, token, head.Value.Sha, ct),
+                repository, cancellationToken).ConfigureAwait(false);
+            if (!current.Succeeded || current.Value is null)
+            {
+                return (Failed(current), null);
+            }
+
+            if (current.Value.Sha != file.Sha)
+            {
+                return (Failed("The settings version could not be verified. Refresh before editing."), null);
+            }
+
+            try
+            {
+                settings = MarkazorSiteSettingsJson.Parse(current.Value.ContentText);
+            }
+            catch (JsonException)
+            {
+                return (Failed($"Unable to read {SettingsPath}. Check its JSON on GitHub and refresh."), null);
+            }
+        }
+
+        MarkazorSettingsVersion version = new(target, file?.Sha, icon?.Sha);
+        return (new MarkazorSettingsSyncResult(true, null, null, Version: version, Settings: settings), head.Value);
+    }
+
     public async Task<MarkazorSettingsSyncResult> SaveAsync(
         MarkazorSiteSettings settings,
+        MarkazorSettingsVersion? expected,
         MarkazorSettingsAsset? siteIcon = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
-
-        if (session.SetupStatus is null)
+        if (siteIcon is not null && ValidateIcon(siteIcon) is { } error)
         {
-            _ = await session.LoadSetupStatusAsync(cancellationToken).ConfigureAwait(false);
+            return Failed(error);
         }
 
-        if (!HasRepositoryConfiguration(settings))
-        {
-            return Failed("Repository setup is incomplete.");
-        }
-
-        string? accessToken = await session.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(accessToken))
-        {
-            return Failed("GitHub authorization is required.", MarkazorGitHubClientResultKind.Unauthorized);
-        }
-
+        MarkazorRepositoryStatus target = new(settings.Repository.Owner, settings.Repository.Name, settings.Repository.DefaultBranch);
         string content = MarkazorSiteSettingsJson.Serialize(settings);
-
-        if (siteIcon is not null)
+        (MarkazorSettingsSyncResult current, MarkazorGitHubCommit? head) =
+            await ReadSettingsAsync(target, cancellationToken).ConfigureAwait(false);
+        if (!current.Succeeded || current.Version is not { } version || head is null)
         {
-            return await SaveWithSiteIconAsync(settings, content, siteIcon, cancellationToken).ConfigureAwait(false);
+            return current;
         }
 
-        MarkazorGitHubClientResult<MarkazorGitHubContentFile> current = await ExecuteGitHubAsync(
-            settings,
-            static (client, token, tokenCancellation) => client.ReadFileAsync(
-                    SettingsPath,
-                    token,
-                    cancellationToken: tokenCancellation),
-            cancellationToken).ConfigureAwait(false);
-
-        if (current.Succeeded && current.Value is not null)
+        if (siteIcon is null && current.Settings is not null && MarkazorSiteSettingsJson.Serialize(current.Settings) == content)
         {
-            if (SettingsMatch(current.Value.ContentText, content))
-            {
-                return new MarkazorSettingsSyncResult(true, null, "Settings already match the repository.");
-            }
-
-            return await UpdateAsync(
-                content,
-                current.Value.Sha,
-                settings,
-                cancellationToken).ConfigureAwait(false);
+            return current with { Message = "Settings already match the repository." };
         }
 
-        if (current.Kind != MarkazorGitHubClientResultKind.NotFound)
+        // A new target has no confirmed files until the user has reviewed them.
+        MarkazorSettingsVersion baseline = expected?.Repository == target ? expected : new(target, null, null);
+        if (version.SettingsSha != baseline.SettingsSha || (siteIcon is not null && version.IconSha != baseline.IconSha))
         {
-            return Failed(current);
+            return Conflict(current);
         }
 
-        return await CreateAsync(content, settings, cancellationToken).ConfigureAwait(false);
+        MarkazorRepositorySettings repository = target.ToRepositorySettings();
+        MarkazorSettingsSyncResult result;
+        if (siteIcon is null)
+        {
+            MarkazorGitHubClientResult<MarkazorGitHubContentMutationResult> write = await session.ExecuteGitHubAsync(
+                (client, token, ct) => baseline.SettingsSha is null
+                    ? client.CreateSettingsFileAsync(content, "Configure Markazor settings", token, cancellationToken: ct)
+                    : client.UpdateSettingsFileAsync(content, "Configure Markazor settings", baseline.SettingsSha, token, cancellationToken: ct),
+                repository, cancellationToken).ConfigureAwait(false);
+            result = write.Succeeded && write.Value is not null
+                ? new(true, write.Value.CommitSha, null, Version: baseline with { SettingsSha = write.Value.Sha })
+                : Failed(write);
+        }
+        else
+        {
+            result = await SaveWithSiteIconAsync(repository, head, version, content, siteIcon, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (result.Kind == MarkazorGitHubClientResultKind.Conflict)
+        {
+            MarkazorSettingsSyncResult latest = await LoadAsync(target, cancellationToken).ConfigureAwait(false);
+            return latest.Succeeded ? Conflict(latest) : latest;
+        }
+
+        return result;
     }
 
-    private async Task<MarkazorSettingsSyncResult> SaveWithSiteIconAsync(
-        MarkazorSiteSettings settings,
-        string content,
-        MarkazorSettingsAsset siteIcon,
-        CancellationToken cancellationToken)
+    private static MarkazorSettingsSyncResult Conflict(MarkazorSettingsSyncResult current) => current with
+    {
+        Succeeded = false,
+        Kind = MarkazorGitHubClientResultKind.Conflict,
+        Message = "The settings or icon on GitHub changed. Compare the repository version before saving.",
+    };
+
+    private static string? ValidateIcon(MarkazorSettingsAsset siteIcon)
     {
         string normalizedIconPath;
         try
@@ -83,138 +161,63 @@ public sealed class MarkazorSettingsSyncService(
         }
         catch (ArgumentException ex)
         {
-            return Failed(ex.Message);
+            return ex.Message;
         }
 
         if (!string.Equals(normalizedIconPath, MarkazorRepositoryPaths.SiteIconPath, StringComparison.Ordinal))
         {
-            return Failed($"Site icon must be saved to '{MarkazorRepositoryPaths.SiteIconPath}'.");
+            return $"Site icon must be saved to '{MarkazorRepositoryPaths.SiteIconPath}'.";
         }
 
         if (!string.Equals(siteIcon.ContentType, "image/png", StringComparison.OrdinalIgnoreCase))
         {
-            return Failed("Site icon must be a PNG file.");
+            return "Site icon must be a PNG file.";
         }
 
         if (!MarkazorPngSignature.Matches(siteIcon.Content))
         {
-            return Failed("Site icon must be a valid PNG file.");
+            return "Site icon must be a valid PNG file.";
         }
 
-        MarkazorGitHubClientResult<MarkazorGitHubCommit> baseCommit = await session.ReadBranchAsync(settings.Repository, cancellationToken).ConfigureAwait(false);
-        if (!baseCommit.Succeeded || baseCommit.Value is null)
-        {
-            return Failed(baseCommit);
-        }
+        return null;
+    }
 
-        MarkazorGitHubClientResult<MarkazorGitHubBlob> settingsBlob = await ExecuteGitHubAsync(
-            settings,
-            (client, token, tokenCancellation) => client.CreateBlobAsync(System.Text.Encoding.UTF8.GetBytes(content), token, tokenCancellation),
-            cancellationToken).ConfigureAwait(false);
-
+    private async Task<MarkazorSettingsSyncResult> SaveWithSiteIconAsync(
+        MarkazorRepositorySettings repository,
+        MarkazorGitHubCommit head,
+        MarkazorSettingsVersion version,
+        string content,
+        MarkazorSettingsAsset siteIcon,
+        CancellationToken cancellationToken)
+    {
+        MarkazorGitHubClientResult<MarkazorGitHubBlob> settingsBlob = await session.ExecuteGitHubAsync(
+            (client, token, ct) => client.CreateBlobAsync(System.Text.Encoding.UTF8.GetBytes(content), token, ct),
+            repository, cancellationToken).ConfigureAwait(false);
         if (!settingsBlob.Succeeded || string.IsNullOrWhiteSpace(settingsBlob.Value?.Sha))
         {
             return Failed(settingsBlob);
         }
 
-        MarkazorGitHubClientResult<MarkazorGitHubBlob> iconBlob = await ExecuteGitHubAsync(
-            settings,
-            (client, token, tokenCancellation) => client.CreateBlobAsync(siteIcon.Content, token, tokenCancellation),
-            cancellationToken).ConfigureAwait(false);
-
+        MarkazorGitHubClientResult<MarkazorGitHubBlob> iconBlob = await session.ExecuteGitHubAsync(
+            (client, token, ct) => client.CreateBlobAsync(siteIcon.Content, token, ct),
+            repository, cancellationToken).ConfigureAwait(false);
         if (!iconBlob.Succeeded || string.IsNullOrWhiteSpace(iconBlob.Value?.Sha))
         {
             return Failed(iconBlob);
         }
 
         MarkazorGitHubClientResult<MarkazorGitHubCommitChanges> write = await session.CommitChangesAsync(
-            baseCommit.Value,
-            [MarkazorGitHubTreeFileChange.UpsertBlob(SettingsPath, settingsBlob.Value.Sha), MarkazorGitHubTreeFileChange.UpsertBlob(MarkazorRepositoryPaths.SiteIconPath, iconBlob.Value.Sha)],
-            "Configure Markazor settings", settings.Repository, cancellationToken).ConfigureAwait(false);
+            head,
+            [MarkazorGitHubTreeFileChange.UpsertBlob(SettingsPath, settingsBlob.Value.Sha),
+             MarkazorGitHubTreeFileChange.UpsertBlob(MarkazorRepositoryPaths.SiteIconPath, iconBlob.Value.Sha)],
+            "Configure Markazor settings", repository, cancellationToken).ConfigureAwait(false);
         return write.Succeeded && write.Value is not null
-            ? new MarkazorSettingsSyncResult(true, write.Value.CommitSha, null)
+            ? new(true, write.Value.CommitSha, null, Version: version with
+            {
+                SettingsSha = settingsBlob.Value.Sha,
+                IconSha = iconBlob.Value.Sha,
+            })
             : Failed(write);
-    }
-
-    private Task<MarkazorSettingsSyncResult> CreateAsync(
-        string content,
-        MarkazorSiteSettings settings,
-        CancellationToken cancellationToken)
-    {
-        return MutateAsync(
-            static (client, token, markdown, tokenCancellation) => client.CreateSettingsFileAsync(
-                markdown,
-                "Configure Markazor settings",
-                token,
-                cancellationToken: tokenCancellation),
-            content,
-            settings,
-            cancellationToken);
-    }
-
-    private Task<MarkazorSettingsSyncResult> UpdateAsync(
-        string content,
-        string sha,
-        MarkazorSiteSettings settings,
-        CancellationToken cancellationToken)
-    {
-        return MutateAsync(
-            (client, token, markdown, tokenCancellation) => client.UpdateSettingsFileAsync(
-                markdown,
-                "Configure Markazor settings",
-                sha,
-                token,
-                cancellationToken: tokenCancellation),
-            content,
-            settings,
-            cancellationToken);
-    }
-
-    private async Task<MarkazorSettingsSyncResult> MutateAsync(
-        Func<MarkazorGitHubRepositoryClient, string, string, CancellationToken, Task<MarkazorGitHubClientResult<MarkazorGitHubContentMutationResult>>> operation,
-        string content,
-        MarkazorSiteSettings settings,
-        CancellationToken cancellationToken)
-    {
-        MarkazorGitHubClientResult<MarkazorGitHubContentMutationResult> result = await ExecuteGitHubAsync(
-            settings,
-            (client, token, tokenCancellation) => operation(client, token, content, tokenCancellation),
-            cancellationToken).ConfigureAwait(false);
-
-        return result.Succeeded
-            ? new MarkazorSettingsSyncResult(true, result.Value?.CommitSha, null)
-            : Failed(result);
-    }
-
-    private Task<MarkazorGitHubClientResult<T>> ExecuteGitHubAsync<T>(
-        MarkazorSiteSettings settings,
-        Func<MarkazorGitHubRepositoryClient, string, CancellationToken, Task<MarkazorGitHubClientResult<T>>> operation,
-        CancellationToken cancellationToken) => session.ExecuteGitHubAsync(operation, settings.Repository, cancellationToken);
-
-    private static bool HasRepositoryConfiguration(MarkazorSiteSettings settings)
-    {
-        return !string.IsNullOrWhiteSpace(settings.Repository.Owner)
-            && !string.IsNullOrWhiteSpace(settings.Repository.Name)
-            && !string.IsNullOrWhiteSpace(settings.Repository.DefaultBranch);
-    }
-
-    private static bool SettingsMatch(
-        string currentContent,
-        string serializedSettings)
-    {
-        if (string.Equals(currentContent, serializedSettings, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        try
-        {
-            return string.Equals(MarkazorSiteSettingsJson.Serialize(MarkazorSiteSettingsJson.Parse(currentContent)), serializedSettings, StringComparison.Ordinal);
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
     }
 
     private static MarkazorSettingsSyncResult Failed<T>(MarkazorGitHubClientResult<T> result)

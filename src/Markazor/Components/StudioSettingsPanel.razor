@@ -1,4 +1,5 @@
 @using Markazor.Core.Auth
+@using Markazor.Core.GitHub
 @using Markazor.Core.Setup
 @using Markazor.Client
 @using Markazor.Themes
@@ -63,9 +64,13 @@
                 <span class="markazor-status-pill @SettingsFormClass">@SettingsFormText</span>
             </div>
 
-            <p class="markazor-muted">@(status.SettingsFileExists ? "Save changes to your GitHub repository." : "Add your site details and the repository connected to Azure.")</p>
+            <p class="markazor-muted">@(HasSavedSettings ? "Save changes to your GitHub repository." : "Add your site details and the repository connected to Azure.")</p>
 
-            <div class="markazor-settings-form">
+            @if (status.SettingsFileExists && settingsVersion is { SettingsSha: null })
+            {
+                <p class="markazor-warning">There is no settings file on this branch. Saving will create a new one.</p>
+            }
+            <div class="markazor-settings-form" inert="@(isBusy || settingsReadError is not null)">
                 <h3 class="markazor-form-section-title">Site identity</h3>
 
                 <label class="markazor-field markazor-field-wide">
@@ -178,6 +183,33 @@
             {
                 <p class="@SettingsMessageClass" role="status">@settingsMessage</p>
             }
+            @if (settingsConflict?.Version is { } remote)
+            {
+                <section class="markazor-conflict" aria-label="Settings conflict">
+                    <h3>Review GitHub settings</h3>
+                    <p>@remote.Repository.Owner/@remote.Repository.Name · @remote.Repository.DefaultBranch</p>
+                    @if (settingsConflict.Settings is { } latest)
+                    {
+                        <label class="markazor-field">
+                            <span>GitHub version</span>
+                            <textarea readonly rows="12">@MarkazorSiteSettingsJson.Serialize(latest)</textarea>
+                        </label>
+                    }
+                    else
+                    {
+                        <p>The settings file no longer exists on GitHub.</p>
+                    }
+                    @if (selectedSiteIcon is not null && remote.IconSha != settingsVersion?.IconSha)
+                    {
+                        <p class="markazor-warning">The site icon changed. Keeping your edits will replace it with @selectedSiteIconName on the next save.</p>
+                    }
+                    <p>Compare your form with GitHub. Using GitHub settings discards your edits and selected icon.</p>
+                    <div class="markazor-actions">
+                        <button type="button" @onclick="() => ResolveSettingsConflict(true)" disabled="@isBusy">Use GitHub settings</button>
+                        <button type="button" @onclick="() => ResolveSettingsConflict(false)" disabled="@isBusy">Keep my edits for review</button>
+                    </div>
+                </section>
+            }
         </section>
 
         <details class="markazor-panel markazor-settings-diagnostics" open="@NeedsDiagnosticsAttention">
@@ -239,6 +271,9 @@
     private string? errorMessage;
     private string? settingsMessage;
     private MarkazorSettingsForm settingsForm = MarkazorSettingsForm.Empty;
+    private MarkazorSettingsVersion? settingsVersion;
+    private MarkazorSettingsSyncResult? settingsConflict;
+    private string? settingsReadError;
     private bool settingsFormDirty;
     private bool settingsSaved;
     private bool settingsMessageIsSuccess;
@@ -270,11 +305,13 @@
     private bool NeedsDiagnosticsAttention => diagnostics is not null && (!diagnostics.Ready
         || diagnostics.Errors.Count > 0 || diagnostics.Warnings.Count > 0);
 
+    private bool HasSavedSettings => settingsVersion?.SettingsSha is not null || (isLocalPreview && status?.SettingsFileExists == true);
+
     private string SettingsFormText => settingsFormDirty
         ? "Unsaved changes"
-        : settingsSaved || status?.SettingsFileExists == true ? "Saved" : "Not saved";
+        : settingsSaved || HasSavedSettings ? "Saved" : "Not saved";
 
-    private string SettingsFormClass => !settingsFormDirty && (settingsSaved || status?.SettingsFileExists == true)
+    private string SettingsFormClass => !settingsFormDirty && (settingsSaved || HasSavedSettings)
         ? "is-ready" : "is-waiting";
 
     private string SettingsMessageClass => settingsMessageIsSuccess ? "markazor-success" : "markazor-alert";
@@ -351,6 +388,8 @@
         && Session.IsAuthenticated
         && !isBusy
         && !settingsSaved
+        && settingsConflict is null
+        && settingsReadError is null
         && string.IsNullOrWhiteSpace(SettingsDisabledReason);
 
     private string? SettingsDisabledReason
@@ -392,7 +431,7 @@
                 return siteIconError;
             }
 
-            return settingsForm.Validate();
+            return settingsReadError ?? settingsForm.Validate();
         }
     }
 
@@ -445,6 +484,11 @@
                 : await Session.LoadSetupStatusAsync().ConfigureAwait(false);
             if (!settingsFormDirty)
             {
+                settingsVersion = null;
+                settingsConflict = null;
+                settingsReadError = null;
+                settingsSaved = false;
+                settingsMessage = null;
                 settingsForm = await CreateRepositorySettingsFormAsync().ConfigureAwait(false);
             }
 
@@ -458,12 +502,33 @@
                 && await Session.GetAccessTokenAsync().ConfigureAwait(false) is not null
                 && MarkazorSetupReadiness.HasRepositoryConfiguration(status))
             {
+                if (!settingsFormDirty && status is not null)
+                {
+                    MarkazorSettingsSyncResult current = await SettingsSync.LoadAsync(status.Repository).ConfigureAwait(false);
+                    if (current.Succeeded)
+                    {
+                        settingsVersion = current.Version;
+                        if (current.Settings is not null)
+                        {
+                            settingsForm = MarkazorSettingsForm.FromRepository(current.Settings, status.Repository);
+                        }
+                    }
+                    else
+                    {
+                        settingsReadError = current.Message ?? "Unable to load repository settings. Refresh to try again.";
+                    }
+                }
+
                 diagnostics = await DiagnosticsService.RunAsync().ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
         {
             errorMessage = DescribeLoadFailure(ex);
+            if (!settingsFormDirty && settingsVersion is null)
+            {
+                settingsReadError = errorMessage;
+            }
         }
         finally
         {
@@ -486,17 +551,19 @@
         try
         {
             MarkazorSettingsSyncResult result =
-                await SettingsSync.SaveAsync(settingsForm.ToSettings(), selectedSiteIcon).ConfigureAwait(false);
+                await SettingsSync.SaveAsync(settingsForm.ToSettings(), settingsVersion, selectedSiteIcon).ConfigureAwait(false);
 
             settingsMessageIsSuccess = result.Succeeded;
             settingsSaved = result.Succeeded;
             if (result.Succeeded)
             {
+                settingsVersion = result.Version;
                 settingsFormDirty = false;
-                selectedSiteIcon = null;
-                selectedSiteIconName = null;
-                selectedSiteIconPreviewUrl = null;
-                siteIconError = null;
+                ClearSelectedIcon();
+            }
+            else if (result.Kind == MarkazorGitHubClientResultKind.Conflict && result.Version is not null)
+            {
+                settingsConflict = result;
             }
 
             settingsMessage = result.Succeeded
@@ -505,10 +572,52 @@
                     : "Settings saved. Wait for the Azure deployment to finish, then return to Setup to check the connection."
                 : result.Message ?? "Unable to save settings.";
         }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            settingsMessageIsSuccess = false;
+            settingsMessage = "Could not confirm the save on GitHub. Your edits are still here. Check the repository before retrying.";
+        }
         finally
         {
             isBusy = false;
         }
+    }
+
+    private void ResolveSettingsConflict(bool useRemote)
+    {
+        if (settingsConflict?.Version is not { } remote)
+        {
+            return;
+        }
+
+        settingsVersion = remote;
+        if (useRemote)
+        {
+            settingsForm = settingsConflict.Settings is { } latest
+                ? MarkazorSettingsForm.FromRepository(latest, remote.Repository)
+                : MarkazorSettingsForm.Empty with
+                {
+                    RepositoryOwner = remote.Repository.Owner,
+                    RepositoryName = remote.Repository.Name,
+                    DefaultBranch = remote.Repository.DefaultBranch,
+                    GitHubClientId = status?.GitHub.ClientId ?? string.Empty,
+                    SiteBaseUrls = Navigation.BaseUri,
+                };
+            ClearSelectedIcon();
+        }
+
+        settingsConflict = null;
+        settingsFormDirty = !useRemote;
+        settingsMessageIsSuccess = true;
+        settingsMessage = useRemote ? "Using the GitHub version." : "Review your edits, then save to update the GitHub version shown.";
+    }
+
+    private void ClearSelectedIcon()
+    {
+        selectedSiteIcon = null;
+        selectedSiteIconName = null;
+        selectedSiteIconPreviewUrl = null;
+        siteIconError = null;
     }
 
     private async Task AuthorizeAsync()
@@ -558,14 +667,11 @@
 
     private async Task SelectSiteIconAsync(InputFileChangeEventArgs args)
     {
-        siteIconError = null;
+        ClearSelectedIcon();
         IBrowserFile file = args.File;
         if (!string.Equals(file.ContentType, "image/png", StringComparison.OrdinalIgnoreCase)
             && !file.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
         {
-            selectedSiteIcon = null;
-            selectedSiteIconName = null;
-            selectedSiteIconPreviewUrl = null;
             siteIconError = "Site icon must be a PNG file.";
             settingsFormDirty = true;
             settingsSaved = false;
@@ -575,9 +681,6 @@
 
         if (file.Size > MaxSiteIconBytes)
         {
-            selectedSiteIcon = null;
-            selectedSiteIconName = null;
-            selectedSiteIconPreviewUrl = null;
             siteIconError = "Site icon must be 512 KB or smaller.";
             settingsFormDirty = true;
             settingsSaved = false;
@@ -602,9 +705,6 @@
         ReadOnlyMemory<byte> iconContent = content.AsMemory(0, offset);
         if (!MarkazorPngSignature.Matches(iconContent))
         {
-            selectedSiteIcon = null;
-            selectedSiteIconName = null;
-            selectedSiteIconPreviewUrl = null;
             siteIconError = "Site icon must be a valid PNG file.";
             settingsFormDirty = true;
             settingsSaved = false;
@@ -650,6 +750,12 @@
 
     private Task UpdateSettingsFormAsync(MarkazorSettingsForm next)
     {
+        if (next.RepositoryOwner != settingsForm.RepositoryOwner || next.RepositoryName != settingsForm.RepositoryName
+            || next.DefaultBranch != settingsForm.DefaultBranch)
+        {
+            settingsConflict = null;
+        }
+
         settingsForm = next;
         settingsFormDirty = true;
         settingsSaved = false;

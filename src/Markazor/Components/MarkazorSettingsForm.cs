@@ -37,6 +37,10 @@ internal sealed record MarkazorSettingsForm(
             status.Theme.Name);
     }
 
+    public static MarkazorSettingsForm FromRepository(MarkazorSiteSettings settings, MarkazorRepositoryStatus target) =>
+        new(FormatBaseUrls(settings.Site.BaseUrls), settings.Site.Name, settings.Site.Description, settings.GitHub.ClientId,
+            target.Owner, target.Name, target.DefaultBranch, settings.Theme.Name);
+
     public MarkazorSiteSettings ToSettings()
     {
         IReadOnlyList<Uri> baseUrls = ParseBaseUrls(SiteBaseUrls);

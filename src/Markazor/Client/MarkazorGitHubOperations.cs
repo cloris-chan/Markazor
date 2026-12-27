@@ -5,6 +5,9 @@ namespace Markazor.Client;
 
 internal static class MarkazorGitHubOperations
 {
+    public static MarkazorRepositorySettings ToRepositorySettings(this MarkazorRepositoryStatus target) =>
+        new() { Owner = target.Owner, Name = target.Name, DefaultBranch = target.DefaultBranch };
+
     extension(IMarkazorClientSession session)
     {
         public async Task<MarkazorGitHubClientResult<MarkazorGitHubCommit>> ReadBranchAsync(MarkazorRepositorySettings? repository = null, CancellationToken cancellationToken = default)
