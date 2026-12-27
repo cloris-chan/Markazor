@@ -9,6 +9,8 @@ namespace Markazor.Content;
 public sealed class MarkazorContentCatalog(IMarkazorClientSession session, MarkazorOptions options) : IMarkazorContentCatalog
 {
     private IReadOnlyList<MarkazorContentEntry> entries = CreateFallbackEntries(options.Articles);
+    private MarkazorRepositoryStatus? repository;
+    private int revision;
 
     public IReadOnlyList<MarkazorContentEntry> Entries => entries;
 
@@ -18,58 +20,57 @@ public sealed class MarkazorContentCatalog(IMarkazorClientSession session, Marka
 
     public async Task<IReadOnlyList<MarkazorContentEntry>> RefreshAsync(CancellationToken cancellationToken = default)
     {
-        if (session.SetupStatus is null)
+        int request = Interlocked.Increment(ref revision);
+        try
         {
-            _ = await session.LoadSetupStatusAsync(cancellationToken).ConfigureAwait(false);
-        }
+            if (session.SetupStatus is null)
+            {
+                _ = await session.LoadSetupStatusAsync(cancellationToken).ConfigureAwait(false);
+            }
 
-        if (!session.IsReady)
+            if (request != revision)
+            {
+                return entries;
+            }
+
+            if (!session.IsReady || session.SetupStatus is not { } status)
+            {
+                repository = null;
+                entries = CreateFallbackEntries(options.Articles);
+                IsBuildIndexFallback = true;
+                Warning = "Setup is incomplete. Showing the build-time content index.";
+                return entries;
+            }
+
+            MarkazorRepositoryStatus target = status.Repository;
+            SelectRepository(target);
+            MarkazorRepositorySettings settings = target.ToRepositorySettings();
+            MarkazorGitHubClientResult<MarkazorGitHubCommit> head = await session.ReadBranchAsync(settings, cancellationToken).ConfigureAwait(false);
+            if (!head.Succeeded || head.Value is null)
+            {
+                return Preserve(request, DescribeFallback(head));
+            }
+
+            MarkazorGitHubClientResult<MarkazorGitHubTree> tree = await session.ExecuteGitHubAsync(
+                (client, token, ct) => client.GetTreeAsync(head.Value.TreeSha, token, recursive: true, cancellationToken: ct),
+                settings, cancellationToken).ConfigureAwait(false);
+            if (!tree.Succeeded || tree.Value is null)
+            {
+                return Preserve(request, DescribeFallback(tree));
+            }
+
+            if (tree.Value.Truncated)
+            {
+                return Preserve(request, "GitHub returned a truncated repository tree. The previous content list was preserved.");
+            }
+
+            return await MergeTreeAsync(tree.Value, target, request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or FormatException
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            UseFallback("Setup is incomplete. Showing the build-time content index.");
-
-            return entries;
+            return Preserve(request, "Unable to refresh articles from GitHub. The previous list was preserved. Try Refresh again.");
         }
-
-        MarkazorGitHubClientResult<MarkazorGitHubRef> branch = await session.ExecuteGitHubAsync((client, token, tokenCancellation) => client.GetBranchRefAsync(session.SetupStatus!.Repository.DefaultBranch, token, tokenCancellation), cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        if (!branch.Succeeded || string.IsNullOrWhiteSpace(branch.Value?.Sha))
-        {
-            UseFallback(DescribeFallback(branch));
-
-            return entries;
-        }
-
-        MarkazorGitHubClientResult<MarkazorGitHubCommit> commit = await session.ExecuteGitHubAsync((client, token, tokenCancellation) => client.GetCommitAsync(branch.Value.Sha, token, tokenCancellation), cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        if (!commit.Succeeded || string.IsNullOrWhiteSpace(commit.Value?.TreeSha))
-        {
-            UseFallback(DescribeFallback(commit));
-
-            return entries;
-        }
-
-        MarkazorGitHubClientResult<MarkazorGitHubTree> tree = await session.ExecuteGitHubAsync(
-            (client, token, tokenCancellation) => client.GetTreeAsync(commit.Value.TreeSha, token, recursive: true, tokenCancellation), cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        if (!tree.Succeeded || tree.Value is null)
-        {
-            UseFallback(DescribeFallback(tree));
-
-            return entries;
-        }
-
-        if (tree.Value.Truncated)
-        {
-            Warning = "GitHub returned a truncated repository tree. The previous content list was preserved.";
-
-            return entries;
-        }
-
-        entries = MergeTree(tree.Value);
-        IsBuildIndexFallback = false;
-        Warning = null;
-
-        return entries;
     }
 
     public void UpsertDocument(string path, string markdown, string? sha)
@@ -78,6 +79,8 @@ public sealed class MarkazorContentCatalog(IMarkazorClientSession session, Marka
         ArgumentNullException.ThrowIfNull(markdown);
 
         string normalizedPath = ContentPathPolicy.NormalizeGitHubPath(path);
+        _ = Interlocked.Increment(ref revision);
+        SelectRepository(session.SetupStatus?.Repository);
         MarkazorContentEntry entry = new(MarkdownContent.ParseArticleMeta(normalizedPath, markdown), sha, ExistsOnGitHub: !string.IsNullOrWhiteSpace(sha))
         {
             VerifiedFor = session.SetupStatus?.Repository,
@@ -91,51 +94,82 @@ public sealed class MarkazorContentCatalog(IMarkazorClientSession session, Marka
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
+        _ = Interlocked.Increment(ref revision);
+        SelectRepository(session.SetupStatus?.Repository);
         string normalizedPath = ContentPathPolicy.NormalizeGitHubPath(path);
         entries = [.. entries.Where(entry => !string.Equals(entry.RelativePath, normalizedPath, StringComparison.Ordinal))];
     }
 
-    private IReadOnlyList<MarkazorContentEntry> MergeTree(MarkazorGitHubTree tree)
+    private void SelectRepository(MarkazorRepositoryStatus? target)
     {
-        Dictionary<string, ArticleMeta> buildMetadata = options.Articles.ToDictionary(static article => article.RelativePath.Replace('\\', '/'), StringComparer.Ordinal);
-        List<MarkazorContentEntry> merged = [];
-
-        foreach (MarkazorGitHubTreeEntry treeEntry in tree.Entries)
+        if (repository != target)
         {
-            string path = treeEntry.Path.Replace('\\', '/');
-            if (!string.Equals(treeEntry.Type, "blob", StringComparison.Ordinal)
-                || !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
-                || (!path.StartsWith(MarkazorRepositoryPaths.DraftsRoot, StringComparison.Ordinal)
-                    && !path.StartsWith(MarkazorRepositoryPaths.PostsRoot, StringComparison.Ordinal)))
-            {
-                continue;
-            }
-
-            ArticleMeta metadata = buildMetadata.TryGetValue(path, out ArticleMeta? article) ? article : MarkdownContent.ParseArticleMeta(path, string.Empty);
-            merged.Add(new MarkazorContentEntry(metadata, treeEntry.Sha, ExistsOnGitHub: true));
+            entries = CreateFallbackEntries(options.Articles);
+            IsBuildIndexFallback = true;
+            Warning = null;
+            repository = target;
         }
-
-        return Sort(merged);
     }
 
-    private void UseFallback(string warning)
+    private async Task<IReadOnlyList<MarkazorContentEntry>> MergeTreeAsync(
+        MarkazorGitHubTree tree, MarkazorRepositoryStatus target, int request, CancellationToken cancellationToken)
     {
-        if (!IsBuildIndexFallback)
+        MarkazorArticleMetadataReader metadata = new(session, target, entries);
+        IEnumerable<MarkazorGitHubTreeEntry> files = tree.Entries.Where(static file => file.Type == "blob"
+            && file.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+            && (file.Path.StartsWith(MarkazorRepositoryPaths.PostsRoot, StringComparison.Ordinal)
+                || file.Path.StartsWith(MarkazorRepositoryPaths.DraftsRoot, StringComparison.Ordinal)));
+        List<MarkazorContentEntry> merged = [];
+        int missingTitles = 0;
+        foreach (MarkazorGitHubTreeEntry[] group in files.Chunk(4))
         {
-            Warning = warning;
+            if (request != revision)
+            {
+                return entries;
+            }
 
-            return;
+            MarkazorContentEntry?[] results = await Task.WhenAll(
+                group.Select(file => metadata.ReadAsync(file, cancellationToken))).ConfigureAwait(false);
+            for (int i = 0; i < results.Length; i++)
+            {
+                if (results[i] is { } article)
+                {
+                    merged.Add(article);
+                }
+                else
+                {
+                    missingTitles++;
+                    MarkazorGitHubTreeEntry file = group[i];
+                    merged.Add(new MarkazorContentEntry(MarkdownContent.ParseArticleMeta(file.Path, string.Empty),
+                        file.Sha, ExistsOnGitHub: true));
+                }
+            }
         }
 
-        entries = CreateFallbackEntries(options.Articles);
-        IsBuildIndexFallback = true;
-        Warning = warning;
+        if (request == revision && target == session.SetupStatus?.Repository)
+        {
+            entries = Sort(merged);
+            IsBuildIndexFallback = false;
+            Warning = missingTitles == 0 ? null : "Some article titles could not be verified. Showing filenames until the next refresh.";
+        }
+
+        return entries;
+    }
+
+    private IReadOnlyList<MarkazorContentEntry> Preserve(int request, string warning)
+    {
+        if (request == revision)
+        {
+            Warning = warning;
+        }
+
+        return entries;
     }
 
     private static string DescribeFallback<T>(MarkazorGitHubClientResult<T> result)
     {
         return result.Kind == MarkazorGitHubClientResultKind.Unauthorized
-            ? "GitHub authorization is required. Showing the build-time content index."
+            ? "GitHub authorization is required. Showing the last available content list."
             : "The GitHub content tree could not be loaded. Showing the last available content list.";
     }
 

@@ -14,7 +14,7 @@ namespace Markazor.Tests;
 public sealed class MarkazorContentCatalogTests
 {
     [Fact]
-    public async Task GitHubTreeIsTruthAndBuildIndexEnrichesMatchingPaths()
+    public async Task GitHubTreeAndBlobMetadataSupersedeTheDeployedIndex()
     {
         using CatalogHandler handler = new(
             treeBody:
@@ -48,11 +48,14 @@ public sealed class MarkazorContentCatalogTests
         Assert.False(catalog.IsBuildIndexFallback);
         Assert.Null(catalog.Warning);
         Assert.Equal(3, entries.Count);
-        Assert.Equal("Build title", entries.Single(entry => entry.RelativePath.EndsWith("hello.md", StringComparison.Ordinal)).Title);
+        Assert.Equal("GitHub hello-sha", entries.Single(entry => entry.RelativePath.EndsWith("hello.md", StringComparison.Ordinal)).Title);
         MarkazorContentEntry article = entries.Single(entry => entry.RelativePath.EndsWith("quick.md", StringComparison.Ordinal));
-        Assert.Equal("Build update", article.Title);
+        Assert.Equal("GitHub quick-sha", article.Title);
         Assert.Equal(RoutePath("posts", "quick"), article.Article.Route);
-        Assert.Equal("runtime", entries.Single(entry => entry.RelativePath.EndsWith("runtime.md", StringComparison.Ordinal)).Title);
+        Assert.Equal("GitHub runtime-sha", entries.Single(entry => entry.RelativePath.EndsWith("runtime.md", StringComparison.Ordinal)).Title);
+        Assert.Equal(3, handler.BlobCount);
+        _ = await catalog.RefreshAsync(cancellationToken);
+        Assert.Equal(3, handler.BlobCount);
         Assert.DoesNotContain(entries, entry => entry.RelativePath.EndsWith("deleted.md", StringComparison.Ordinal));
     }
 
@@ -106,6 +109,75 @@ public sealed class MarkazorContentCatalogTests
         Assert.Empty(catalog.Entries);
     }
 
+    [Fact]
+    public async Task RefreshKeepsSavedTitleOnlyForTheSameRepositoryPathAndBlob()
+    {
+        using CatalogHandler handler = new(RuntimeTree("sha-1"));
+        using FakeSession session = new(handler);
+        MarkazorContentCatalog catalog = new(session, new MarkazorOptions());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        catalog.UpsertDocument("drafts/runtime.md", "---\ntitle: Special Article Title\n---\nArticle", "sha-1");
+
+        Assert.Equal("Special Article Title", Assert.Single(await catalog.RefreshAsync(ct)).Title);
+        Assert.Equal(0, handler.BlobCount);
+        handler.TreeBody = RuntimeTree("sha-2");
+        Assert.Equal("GitHub sha-2", Assert.Single(await catalog.RefreshAsync(ct)).Title);
+        Assert.Equal(1, handler.BlobCount);
+        session.SetupStatus = session.SetupStatus! with { Repository = new("other", "repo", "preview") };
+        _ = await catalog.RefreshAsync(ct);
+        Assert.Equal(2, handler.BlobCount);
+
+        handler.TreeBody = """{"sha":"tree-1","truncated":false,"tree":[]}""";
+        Assert.Empty(await catalog.RefreshAsync(ct));
+    }
+
+    [Fact]
+    public async Task OlderRefreshCannotOverwriteANewerSaveOrResurrectADeletion()
+    {
+        using CatalogHandler handler = new(RuntimeTree("old"));
+        using FakeSession session = new(handler);
+        MarkazorContentCatalog catalog = new(session, new MarkazorOptions());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TaskCompletionSource wait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.BlobDelay = wait.Task;
+        Task<IReadOnlyList<MarkazorContentEntry>> first = catalog.RefreshAsync(ct);
+        Assert.False(first.IsCompleted);
+        catalog.UpsertDocument("drafts/runtime.md", "---\ntitle: Saved\n---\nArticle", "new");
+        wait.SetResult();
+        Assert.Equal("Saved", Assert.Single(await first.ConfigureAwait(true)).Title);
+
+        TaskCompletionSource next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.BlobDelay = next.Task;
+        Task<IReadOnlyList<MarkazorContentEntry>> second = catalog.RefreshAsync(ct);
+        Assert.False(second.IsCompleted);
+        catalog.Remove("drafts/runtime.md");
+        next.SetResult();
+        Assert.Empty(await second.ConfigureAwait(true));
+    }
+
+    [Fact]
+    public async Task NetworkFailurePreservesRecentChangesAndIncompleteMetadataIsRetried()
+    {
+        using CatalogHandler handler = new(RuntimeTree("old"));
+        using FakeSession session = new(handler);
+        MarkazorContentCatalog catalog = new(session, new MarkazorOptions());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        catalog.UpsertDocument("drafts/runtime.md", "---\ntitle: Saved\n---\nArticle", "new");
+        handler.BlobDelay = Task.FromException(new HttpRequestException("Offline"));
+        Assert.Equal("Saved", Assert.Single(await catalog.RefreshAsync(ct)).Title);
+        Assert.Contains("previous list", catalog.Warning, StringComparison.Ordinal);
+        handler.BlobDelay = Task.CompletedTask;
+        handler.BlobAvailable = false;
+        Assert.Equal("runtime", Assert.Single(await catalog.RefreshAsync(ct)).Title);
+        Assert.Contains("filenames", catalog.Warning, StringComparison.Ordinal);
+        handler.BlobAvailable = true;
+        Assert.Equal("GitHub old", Assert.Single(await catalog.RefreshAsync(ct)).Title);
+        Assert.Null(catalog.Warning);
+    }
+
+    private static string RuntimeTree(string sha) =>
+        $$"""{"sha":"tree-1","truncated":false,"tree":[{"path":"drafts/runtime.md","type":"blob","sha":"{{sha}}"}]}""";
+
     private static ArticleMeta Article(
         string slug,
         string title,
@@ -142,7 +214,7 @@ public sealed class MarkazorContentCatalogTests
             DefaultBranch = "main",
         };
 
-        public MarkazorSetupStatus? SetupStatus { get; } = new(
+        public MarkazorSetupStatus? SetupStatus { get; set; } = new(
             Ready: true,
             MissingSettings: [],
             Site: new MarkazorSitePublicSettings(),
@@ -210,21 +282,48 @@ public sealed class MarkazorContentCatalogTests
 
     private sealed class CatalogHandler(string? treeBody = null) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(
+        public string? TreeBody { get; set; } = treeBody;
+
+        public Task BlobDelay { get; set; } = Task.CompletedTask;
+
+        public int BlobCount { get; private set; }
+
+        public bool BlobAvailable { get; set; } = true;
+
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             string path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            if (path.Contains("/git/blobs/", StringComparison.Ordinal))
+            {
+                BlobCount++;
+                await BlobDelay.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!BlobAvailable)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }
+
+                string sha = path.Split('/')[^1];
+                string markdown = $"---\ntitle: GitHub {sha}\n---\nContent";
+                string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(markdown));
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""{"sha":"{{sha}}","encoding":"base64","content":"{{encoded}}"}""",
+                        Encoding.UTF8, "application/json"),
+                };
+            }
+
             string body = path.Contains("/git/ref/", StringComparison.Ordinal)
                 ? """{"ref":"refs/heads/main","object":{"sha":"commit-1","type":"commit"}}"""
                 : path.Contains("/git/commits/", StringComparison.Ordinal)
                     ? """{"sha":"commit-1","tree":{"sha":"tree-1","type":"tree"}}"""
-                    : treeBody ?? """{"sha":"tree-1","truncated":false,"tree":[]}""";
+                : TreeBody ?? """{"sha":"tree-1","truncated":false,"tree":[]}""";
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json"),
-            });
+            };
         }
     }
 }

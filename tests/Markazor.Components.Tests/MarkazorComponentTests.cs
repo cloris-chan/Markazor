@@ -920,10 +920,11 @@ public sealed class MarkazorComponentTests
         });
     }
 
-    private static IRenderedComponent<StudioWriterPanel> RenderWriter(BunitContext context, FakeEditor editor, FakeCatalog? catalog = null)
+    private static IRenderedComponent<StudioWriterPanel> RenderWriter(
+        BunitContext context, FakeEditor editor, FakeCatalog? catalog = null, FakeSession? session = null)
     {
         context.JSInterop.Mode = JSRuntimeMode.Loose;
-        context.Services.AddSingleton<IMarkazorClientSession>(new FakeSession());
+        context.Services.AddSingleton<IMarkazorClientSession>(session ?? new FakeSession());
         context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog ?? new FakeCatalog());
@@ -935,6 +936,43 @@ public sealed class MarkazorComponentTests
 
     private static AngleSharp.Dom.IElement WriterButton(IRenderedComponent<StudioWriterPanel> component, string label) =>
         component.FindAll("button").Single(button => button.TextContent.Trim() == label);
+
+    [Fact]
+    public void WriterNeverWritesAnOpenDocumentToANewBranchAfterRefresh()
+    {
+        using BunitContext context = new();
+        FakeSession session = new();
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, new FakeEditor(), session: session);
+        component.Find(".markazor-editor-textarea").Input("Belongs to main");
+        session.SetupStatus = session.SetupStatus! with { Repository = new("owner", "repo", "staging") };
+        WriterButton(component, "Refresh").Click();
+        Assert.Contains("previous target", component.Markup, StringComparison.Ordinal);
+        Assert.Equal("Belongs to main", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+        Assert.True(WriterButton(component, "Delete").HasAttribute("disabled"));
+        Assert.True(WriterButton(component, "Save").HasAttribute("disabled"));
+        Assert.True(WriterButton(component, "Publish").HasAttribute("disabled"));
+    }
+
+    [Fact]
+    public void CatalogWarningAfterSaveKeepsTheSuccessfulWriteVisible()
+    {
+        using BunitContext context = new();
+        FakeCatalog catalog = new();
+        FakeEditor editor = new() { SaveSucceeds = true };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor, catalog);
+        catalog.Warning = "The previous list was preserved.";
+        component.Find(".markazor-editor-textarea").Input("My saved draft");
+        WriterButton(component, "Save").Click();
+        Assert.Contains("Saved to GitHub", component.Markup, StringComparison.Ordinal);
+        Assert.Contains("The previous list was preserved.", component.Markup, StringComparison.Ordinal);
+        Assert.Equal("My saved draft", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+        catalog.Warning = null;
+        catalog.EnqueueRefresh([ContentEntry("drafts/hello.md", "New Searchable Title", true, "saved-sha")]);
+        WriterButton(component, "Refresh").Click();
+        component.Find(".markazor-content-search").Input("Searchable");
+        Assert.Single(component.FindAll(".markazor-article-row"));
+        Assert.Contains("New Searchable Title", component.Markup, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void CancelDeleteFlushesLatestInputAndKeepsMetadata()
@@ -1791,7 +1829,7 @@ public sealed class MarkazorComponentTests
 
         public bool IsBuildIndexFallback => false;
 
-        public string? Warning => null;
+        public string? Warning { get; set; }
 
         public int RefreshCount { get; private set; }
 

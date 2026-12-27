@@ -533,11 +533,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
             _ = replaced.Add(document.Path);
         }
 
-        // Only reuse metadata parsed from the exact blob in the tree we will commit against.
-        Dictionary<string, MarkazorContentEntry> verified = catalog.Entries
-            .Where(entry => entry.VerifiedFor == target)
-            .ToDictionary(static entry => entry.RelativePath, StringComparer.Ordinal);
-        MarkazorRepositorySettings repository = target.ToRepositorySettings();
+        MarkazorArticleMetadataReader metadata = new(session, target, catalog.Entries);
         foreach (MarkazorGitHubTreeEntry entry in tree.Entries)
         {
             if (entry.Type != "blob" || !entry.Path.StartsWith(MarkazorRepositoryPaths.PostsRoot, StringComparison.Ordinal)
@@ -546,24 +542,13 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
                 continue;
             }
 
-            ArticleMeta article;
-            if (verified.TryGetValue(entry.Path, out MarkazorContentEntry? cached) && cached.Sha == entry.Sha)
+            MarkazorContentEntry? verified = await metadata.ReadAsync(entry, cancellationToken).ConfigureAwait(false);
+            if (verified is null)
             {
-                article = cached.Article;
-            }
-            else
-            {
-                MarkazorGitHubClientResult<MarkazorGitHubBlob> blob = await session.ExecuteGitHubAsync(
-                    (client, token, ct) => client.ReadBlobAsync(entry.Sha, token, ct), repository, cancellationToken).ConfigureAwait(false);
-                if (!blob.Succeeded || blob.Value is null || blob.Value.Sha != entry.Sha)
-                {
-                    return $"Could not verify the published route for '{entry.Path}'. Refresh and try again.";
-                }
-
-                article = MarkdownContent.ParseArticleMeta(entry.Path, blob.Value.ContentText);
+                return $"Could not verify the published route for '{entry.Path}'. Refresh and try again.";
             }
 
-            if (validator.ValidateAndAdd(article) is { } error)
+            if (validator.ValidateAndAdd(verified.Article) is { } error)
             {
                 return error;
             }

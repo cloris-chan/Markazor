@@ -50,6 +50,10 @@
     {
         <p class="markazor-alert">@Catalog.Warning</p>
     }
+    @if (DocumentTargetChanged)
+    {
+        <p class="markazor-alert" role="alert">The repository or branch changed. Your current editor still belongs to the previous target. Open an article from the new list to continue there.</p>
+    }
     @if (!string.IsNullOrWhiteSpace(selectionWarning))
     {
         <p class="markazor-alert" role="alert">@selectionWarning</p>
@@ -277,7 +281,7 @@
                             </label>
                         </div>
                         <div class="markazor-actions">
-                        <button type="button" @onclick="UseRemoteAsync" disabled="@IsBusy">Use GitHub version</button>
+                        <button type="button" @onclick="UseRemoteAsync" disabled="@(IsBusy || DocumentTargetChanged)">Use GitHub version</button>
                         <button type="button" @onclick="SaveLocalOverLatestAsync" disabled="@(!CanSaveReviewedVersion)">@(operation == WriterOperation.Saving ? "Saving..." : "Save editor over latest")</button>
                         <button type="button" @onclick="CreateDraftCopyAsync" disabled="@IsBusy">Create draft copy</button>
                         </div>
@@ -298,6 +302,7 @@
     private const long MaxImageAssetBytes = 8L * 1024 * 1024;
     private const string AcceptedImageTypes = "image/png,image/jpeg,image/webp,image/gif";
     private MarkazorSetupStatus? status;
+    private MarkazorRepositoryStatus? documentRepository;
     private MarkazorRepositoryDiagnostics? diagnostics;
     private MarkazorEditorConflict? conflict;
     private MarkazorMarkdownEditor? markdownEditor;
@@ -360,7 +365,9 @@
 
     private bool IsBusy => operation != WriterOperation.None;
 
-    private bool CanWrite => !isLocalPreview && !IsBusy && Session.IsAuthenticated && diagnostics?.Ready == true;
+    private bool DocumentTargetChanged => HasDocument && documentRepository is not null && documentRepository != status?.Repository;
+
+    private bool CanWrite => !isLocalPreview && !IsBusy && Session.IsAuthenticated && diagnostics?.Ready == true && !DocumentTargetChanged;
 
     private bool CanSave => CanWrite && HasDocument && conflict is null && HasSavableContent;
 
@@ -614,7 +621,6 @@
         {
             MarkReferencedPendingAssetsUploaded();
             await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
-            Catalog.UpsertDocument(result.Value.Path, result.Value.Markdown, result.Value.Sha);
             await RefreshEditorCatalogAsync().ConfigureAwait(false);
             SetSuccess("Saved to GitHub.");
         }
@@ -815,6 +821,7 @@
             await ClearAllPendingAssetsAsync().ConfigureAwait(false);
             documentKey = Guid.NewGuid().ToString("N");
         }
+        documentRepository = status?.Repository;
         documentPath = document.Path;
         sha = document.Sha;
         isNewDocument = isNew;
