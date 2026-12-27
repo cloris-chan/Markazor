@@ -188,6 +188,31 @@ public sealed class MarkdownContentTests
         Assert.Null(publishedPath);
     }
 
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("a/b")]
+    [InlineData("CON.txt")]
+    [InlineData("lPt9")]
+    [InlineData("index.HTML")]
+    [InlineData("trailing.")]
+    [InlineData("end ")]
+    [InlineData("..")]
+    public void PublishedPathRulesAreSharedBySlugsCategoriesAndTags(string invalid)
+    {
+        const string Path = "posts/hello.md";
+        Assert.Contains("slug", PublishedArticleValidator.ValidateFields(Path, invalid, null, []), StringComparison.Ordinal);
+        Assert.Contains("category", PublishedArticleValidator.ValidateFields(Path, "ok", invalid, []), StringComparison.Ordinal);
+        Assert.Contains("tag", PublishedArticleValidator.ValidateFields(Path, "ok", null, [invalid]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PublishedPathsAcceptChineseAndEnforceTheSegmentLengthLimit()
+    {
+        const string Path = "posts/hello.md";
+        Assert.Null(PublishedArticleValidator.ValidateFields(Path, "臺灣旅行", "攝影", ["街景", new string('a', 120)]));
+        Assert.Contains("tag", PublishedArticleValidator.ValidateFields(Path, "ok", null, [new string('a', 121)]), StringComparison.Ordinal);
+    }
+
     private static string ContentPath(params string[] segments)
     {
         return string.Join(Path.AltDirectorySeparatorChar, segments);

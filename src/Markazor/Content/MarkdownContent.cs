@@ -123,6 +123,19 @@ public static class MarkdownContent
         return new ArticleMeta(slug, title, summary, publishedAtUtc, tags, category, normalizedPath, CreateRoute(slug), isDraft);
     }
 
+    internal static bool IsFlatDraftMarkdownPath(string normalizedPath, string draftRoot)
+    {
+        if (!normalizedPath.StartsWith(draftRoot, StringComparison.Ordinal)
+            || !normalizedPath.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string suffix = normalizedPath[draftRoot.Length..];
+
+        return suffix.Length > ".md".Length && !suffix.Contains(Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
     public static bool TryCreatePublishedPathFromDraft(string draftPath, string draftRoot, string postRoot, out string? publishedPath)
     {
         publishedPath = null;

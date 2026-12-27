@@ -1201,6 +1201,39 @@ public sealed class MarkazorComponentTests
             Assert.Empty(component.FindAll("input[type='radio']"));
             Assert.Contains("Draft ready.", component.Markup, StringComparison.Ordinal);
         });
+
+        GetMetadataInput(component, "Path").Input("posts/new.md");
+        Assert.True(WriterButton(component, "Save").HasAttribute("disabled"));
+        Assert.True(WriterButton(component, "Publish").HasAttribute("disabled"));
+        Assert.Contains("directly under drafts/", component.Markup, StringComparison.Ordinal);
+        GetMetadataInput(component, "Path").Input(string.Empty);
+        GetMetadataInput(component, "Path").Input("drafts/valid.md");
+        Assert.False(WriterButton(component, "Save").HasAttribute("disabled"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WriterUsesTheFolderForPublicationStateAndLetsDraftsKeepInvalidTags(bool draft)
+    {
+        using BunitContext context = new();
+        FakeEditor editor = new() { SaveSucceeds = true };
+        string path = draft ? "drafts/hello.md" : "posts/hello.md";
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor,
+            new FakeCatalog([ContentEntry(path, "Hello", draft, "draft-sha")]));
+
+        Assert.Empty(component.FindAll(".markazor-metadata-toolbar input[type=checkbox]"));
+        GetMetadataInput(component, "Tags").Change("CI/CD");
+        Assert.Contains("CI/CD", component.Find(".markazor-warning").TextContent, StringComparison.Ordinal);
+        Assert.Equal(!draft, WriterButton(component, "Save").HasAttribute("disabled"));
+        Assert.True(WriterButton(component, "Publish").HasAttribute("disabled"));
+        if (!draft)
+        {
+            GetMetadataInput(component, "Tags").Change("CI, CD");
+        }
+
+        WriterButton(component, "Save").Click();
+        Assert.Contains(draft ? "draft: true" : "draft: false", editor.LastSavedMarkdown, StringComparison.Ordinal);
     }
 
     [Fact]

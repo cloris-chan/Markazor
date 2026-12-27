@@ -78,7 +78,10 @@ public sealed class MarkazorContentCatalog(IMarkazorClientSession session, Marka
         ArgumentNullException.ThrowIfNull(markdown);
 
         string normalizedPath = ContentPathPolicy.NormalizeGitHubPath(path);
-        MarkazorContentEntry entry = new(MarkdownContent.ParseArticleMeta(normalizedPath, markdown), sha, ExistsOnGitHub: !string.IsNullOrWhiteSpace(sha));
+        MarkazorContentEntry entry = new(MarkdownContent.ParseArticleMeta(normalizedPath, markdown), sha, ExistsOnGitHub: !string.IsNullOrWhiteSpace(sha))
+        {
+            VerifiedFor = session.SetupStatus?.Repository,
+        };
         Dictionary<string, MarkazorContentEntry> updated = entries.ToDictionary(static item => item.RelativePath, StringComparer.Ordinal);
         updated[normalizedPath] = entry;
         entries = Sort(updated.Values);

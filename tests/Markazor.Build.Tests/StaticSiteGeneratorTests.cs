@@ -171,6 +171,9 @@ public sealed class StaticSiteGeneratorTests : IDisposable
     [Theory]
     [InlineData("---\nslug: duplicate\ndraft: true\n---\nBody")]
     [InlineData("---\nslug: ../escape\n---\nBody")]
+    [InlineData("---\nslug: CON.md\n---\nBody")]
+    [InlineData("---\ncategory: index.html\n---\nBody")]
+    [InlineData("---\ntags: [CI/CD]\n---\nBody")]
     public async Task RejectsInvalidPublishedContent(string markdown)
     {
         File.WriteAllText(Path.Combine(root, "posts", "invalid.md"), markdown);

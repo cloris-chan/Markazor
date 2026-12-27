@@ -313,7 +313,7 @@ public sealed class MarkazorEditorServiceTests
     public async Task SaveConflictReturnsLocalAndRemoteRecoveryData()
     {
         using EditorHandler handler = new();
-        handler.Enqueue(HttpStatusCode.Conflict, """{"message":"sha mismatch"}""");
+        EnqueueTree(handler, """{"path":"posts/hello.md","type":"blob","sha":"remote-sha"}""");
         handler.Enqueue(
             HttpStatusCode.OK,
             """
@@ -689,6 +689,127 @@ public sealed class MarkazorEditorServiceTests
         Assert.Equal(HttpMethod.Get, handler.Methods[1]);
     }
 
+    [Theory]
+    [InlineData("draft: true", "draft")]
+    [InlineData("tags: [CI/CD]", "tag")]
+    [InlineData("category: CON", "category")]
+    [InlineData("slug: ../oops", "slug")]
+    public async Task UpdatingAPostRejectsBuildErrorsBeforeWriting(string field, string diagnostic)
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """{"path":"posts/current.md","type":"blob","sha":"old"}""");
+        using FakeSession session = new(handler);
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog())
+            .SaveAsync("posts/current.md", $"---\n{field}\n---\nBody", "old", cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("posts/current.md", result.Message, StringComparison.Ordinal);
+        Assert.Contains(diagnostic, result.Message, StringComparison.Ordinal);
+        Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+    }
+
+    [Fact]
+    public async Task SaveDoesNotCreatePublicContentOrChangeTheStateOfADraft()
+    {
+        using EditorHandler handler = new();
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Assert.False((await editor.SaveAsync("posts/one.md", "New", null, cancellationToken: ct)).Succeeded);
+        Assert.False((await editor.SaveAsync("drafts/one.md", "---\ndraft: false\n---\nBody", "old", cancellationToken: ct)).Succeeded);
+        Assert.False((await editor.SaveAsync("public/site.md", "New", null, cancellationToken: ct)).Succeeded);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SaveAndPublishCheckTheLatestPostBlobsForRouteCollisions(bool save)
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """
+            {"path":"posts/subdir/other.md","type":"blob","sha":"changed"},
+            {"path":"posts/current.md","type":"blob","sha":"old"}
+            """);
+        handler.Enqueue(HttpStatusCode.OK, MarkdownBlob("changed", "---\nslug: INTRO\n---\nUpdated by another author"));
+        using FakeSession session = new(handler);
+        FakeCatalog catalog = new();
+        catalog.UpsertDocument("posts/subdir/other.md", "---\nslug: different\n---\nOld", "previous");
+        MarkazorEditorService editor = new(session, catalog);
+        const string Markdown = "---\nslug: intro\n---\nText";
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = save
+            ? await editor.SaveAsync("posts/current.md", Markdown, "old", cancellationToken: ct)
+            : await editor.PublishDraftAsync("drafts/new.md", Markdown, null, cancellationToken: ct);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Duplicate published route", result.Message, StringComparison.Ordinal);
+        Assert.Contains("posts/subdir/other.md", result.Message, StringComparison.Ordinal);
+        Assert.Contains(save ? "posts/current.md" : "posts/new.md", result.Message, StringComparison.Ordinal);
+        Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+    }
+
+    [Fact]
+    public async Task BatchPublishRejectsRoutesDuplicatedWithinTheBatch()
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """
+            {"path":"drafts/one.md","type":"blob","sha":"blob-1"},
+            {"path":"drafts/two.md","type":"blob","sha":"blob-2"}
+            """);
+        handler.Enqueue(HttpStatusCode.OK, MarkdownBlob("blob-1", "---\nslug: hello\n---\nOne"));
+        handler.Enqueue(HttpStatusCode.OK, MarkdownBlob("blob-2", "---\nslug: Hello\n---\nTwo"));
+        using FakeSession session = new(handler);
+        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog())
+            .PublishDraftsAsync([Selected(), Selected("drafts/two.md", "blob-2")], TestContext.Current.CancellationToken);
+        Assert.False(result.Succeeded);
+        Assert.Contains("posts/one.md", result.Message, StringComparison.Ordinal);
+        Assert.Contains("posts/two.md", result.Message, StringComparison.Ordinal);
+        Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+    }
+
+    [Fact]
+    public async Task PublishStopsWhenAnExistingPostCannotBeVerified()
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """{"path":"posts/other.md","type":"blob","sha":"other"}""");
+        handler.Enqueue(HttpStatusCode.Forbidden, """{"message":"forbidden"}""");
+        using FakeSession session = new(handler);
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog())
+            .PublishDraftAsync("drafts/one.md", "One", null, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("posts/other.md", result.Message, StringComparison.Ordinal);
+        Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+    }
+
+    [Fact]
+    public async Task UpdatingTheSamePostUsesTheValidatedCommitAsParent()
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """{"path":"posts/current.md","type":"blob","sha":"old"}""");
+        handler.Enqueue(HttpStatusCode.Created, """{"sha":"new-blob"}""");
+        handler.Enqueue(HttpStatusCode.Created, """{"sha":"new-tree","tree":[]}""");
+        handler.Enqueue(HttpStatusCode.Created, """{"sha":"new-commit"}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"ref":"refs/heads/main","object":{"sha":"new-commit","type":"commit"}}""");
+        using FakeSession session = new(handler);
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog())
+            .SaveAsync("posts/current.md", "Changed", "old", cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("new-blob", result.Value?.Sha);
+        Assert.Contains("\"parents\":[\"commit-1\"]", handler.Requests[^2].Body, StringComparison.Ordinal);
+        Assert.Equal(HttpMethod.Patch, handler.Requests[^1].Method);
+        Assert.DoesNotContain("\"force\":true", handler.Requests[^1].Body, StringComparison.Ordinal);
+    }
+
+    private static void EnqueueTree(EditorHandler handler, string entries)
+    {
+        handler.Enqueue(HttpStatusCode.OK, """{"ref":"refs/heads/main","object":{"sha":"commit-1","type":"commit"}}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"sha":"commit-1","tree":{"sha":"tree-1","type":"tree"}}""");
+        handler.Enqueue(HttpStatusCode.OK, $$"""{"sha":"tree-1","truncated":false,"tree":[{{entries}}]}""");
+    }
+
     private sealed class FakeCatalog : IMarkazorContentCatalog
     {
         private readonly List<MarkazorContentEntry> entries = [];
@@ -775,6 +896,11 @@ public sealed class MarkazorEditorServiceTests
             Body
             """;
 
+        return MarkdownBlob(sha, markdown);
+    }
+
+    private static string MarkdownBlob(string sha, string markdown)
+    {
         return $$"""
             {
               "sha":"{{sha}}",

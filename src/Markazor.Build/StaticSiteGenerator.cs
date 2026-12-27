@@ -57,7 +57,7 @@ internal static class StaticSiteGenerator
 
         List<ArticleMeta> articles = [];
         Dictionary<string, string> contentFiles = new(StringComparer.Ordinal);
-        HashSet<string> articleRoutes = new(StringComparer.OrdinalIgnoreCase);
+        PublishedArticleValidator validator = new();
         string directory = Path.Combine(source, "posts");
         if (Directory.Exists(directory))
         {
@@ -67,25 +67,9 @@ internal static class StaticSiteGenerator
                 string relative = Path.GetRelativePath(source, file).Replace('\\', '/');
                 string markdown = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
                 ArticleMeta article = MarkdownContent.ParseArticleMeta(relative, markdown);
-                if (article.IsDraft)
+                if (validator.ValidateAndAdd(article) is { } error)
                 {
-                    throw new InvalidDataException($"Published content '{relative}' declares draft: true. Move it to drafts/.");
-                }
-
-                ValidateSegment(article.Slug, "slug", relative);
-                if (!articleRoutes.Add(article.Route))
-                {
-                    throw new InvalidDataException($"Duplicate published route '{article.Route}' in '{relative}'.");
-                }
-
-                if (article.Category is { Length: > 0 } category)
-                {
-                    ValidateSegment(category, "category", relative);
-                }
-
-                foreach (string tag in article.Tags)
-                {
-                    ValidateSegment(tag, "tag", relative);
+                    throw new InvalidDataException(error);
                 }
 
                 articles.Add(article);
@@ -206,20 +190,6 @@ internal static class StaticSiteGenerator
         }
 
         return uri;
-    }
-
-    private static void ValidateSegment(string value, string name, string file)
-    {
-        string stem = value.Split('.')[0];
-        bool reserved = stem.Equals("CON", StringComparison.OrdinalIgnoreCase) || stem.Equals("PRN", StringComparison.OrdinalIgnoreCase)
-            || stem.Equals("AUX", StringComparison.OrdinalIgnoreCase) || stem.Equals("NUL", StringComparison.OrdinalIgnoreCase)
-            || (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)) && stem[3] is >= '1' and <= '9');
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 120 || value is "." or ".." || value.EndsWith('.') || value.EndsWith(' ')
-            || reserved || value.Equals("index.html", StringComparison.OrdinalIgnoreCase)
-            || value.Any(static character => char.IsControl(character) || character is '/' or '\\' or ':' or '<' or '>' or '"' or '|' or '?' or '*'))
-        {
-            throw new InvalidDataException($"The {name} in '{file}' must be a portable path segment (1–120 characters), without slashes, reserved file names, trailing dots/spaces or file-system punctuation.");
-        }
     }
 
     private static void EnsureGeneratedPathAvailable(string path)

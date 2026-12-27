@@ -209,10 +209,10 @@
                                 <span>Published</span>
                                 <input type="datetime-local" @bind="metadata.PublishedAt" @bind:format="yyyy-MM-ddTHH:mm:ss" disabled="@IsBusy" />
                             </label>
-                            <label class="markazor-field markazor-checkbox-field">
-                                <input type="checkbox" @bind="metadata.IsDraft" disabled="@IsBusy" />
-                                <span>Draft</span>
-                            </label>
+                            <div class="markazor-field">
+                                <span>Status</span>
+                                <strong>@(metadata.IsDraft ? "Draft" : "Published")</strong>
+                            </div>
                             <label class="markazor-field markazor-category-field">
                                 <span>Category</span>
                                 <input @bind="metadata.Category" disabled="@IsBusy" />
@@ -228,6 +228,20 @@
                         </label>
                     </section>
                 </details>
+
+                @if (DraftPathError is { } pathError)
+                {
+                    <p class="markazor-alert" role="alert">@pathError</p>
+                }
+                else if (PublicationError is { } publicationError)
+                {
+                    <p class="markazor-warning" role="alert">@publicationError
+                        @if (metadata.IsDraft)
+                        {
+                            <span>You can save this draft and fix it before publishing.</span>
+                        }
+                    </p>
+                }
 
                     <section class="markazor-authoring-pane" aria-label="Article editor">
                         <MarkazorMarkdownEditor Value="@BodyMarkdown"
@@ -329,7 +343,7 @@
     {
         get
         {
-            List<string> parts = [metadata.IsDraft || IsDraftPath(documentPath) ? "Draft" : "Published"];
+            List<string> parts = [metadata.IsDraft ? "Draft" : "Published"];
             if (!string.IsNullOrWhiteSpace(metadata.Category))
             {
                 parts.Add(metadata.Category.Trim());
@@ -350,14 +364,23 @@
 
     private bool CanSave => CanWrite && HasDocument && conflict is null && HasSavableContent;
 
-    private bool HasSavableContent => metadata.HasRequiredValues && !string.IsNullOrWhiteSpace(BodyMarkdown);
+    private string? DraftPathError => isNewDocument
+        && !MarkdownContent.IsFlatDraftMarkdownPath(NormalizePathOrEmpty(documentPath), MarkazorRepositoryPaths.DraftsRoot)
+            ? "Save new articles as Markdown files directly under drafts/, then use Publish." : null;
+
+    private string? PublicationError => PublishedArticleValidator.ValidateFields(
+        documentPath, metadata.Slug.Trim(), metadata.Category.Trim(), MarkdownFrontMatter.ParseTags(metadata.Tags));
+
+    private bool HasSavableContent => metadata.HasRequiredValues && !string.IsNullOrWhiteSpace(BodyMarkdown)
+        && DraftPathError is null && (metadata.IsDraft || PublicationError is null);
 
     private bool CanSaveReviewedVersion => CanWrite && HasSavableContent && conflict is { } remote
         && remote.Path == documentPath && !string.IsNullOrWhiteSpace(remote.RemoteSha);
 
     private bool CanDelete => CanWrite && HasDocument && conflict is null && !isNewDocument && !string.IsNullOrWhiteSpace(sha);
 
-    private bool CanPublish => CanSave && IsDraftPath(documentPath);
+    private bool CanPublish => CanSave && metadata.IsDraft && PublicationError is null
+        && MarkdownContent.IsFlatDraftMarkdownPath(NormalizePathOrEmpty(documentPath), MarkazorRepositoryPaths.DraftsRoot);
 
     private bool IsSelectedDraftDirty(MarkazorDraftSelection[] drafts) =>
         IsDirty && Array.Exists(drafts, draft => string.Equals(draft.Path, documentPath, StringComparison.Ordinal));
@@ -388,11 +411,11 @@
         _ => null,
     };
 
-    private string DocumentHeading => string.IsNullOrWhiteSpace(documentPath)
+    private string DocumentHeading => !HasDocument
         ? "No file selected"
         : string.IsNullOrWhiteSpace(metadata.Title) ? GetFileName(documentPath) : metadata.Title;
 
-    private bool HasDocument => !string.IsNullOrWhiteSpace(documentPath);
+    private bool HasDocument => isNewDocument || !string.IsNullOrWhiteSpace(documentPath);
 
     private int WordCount { get; set; }
 
@@ -493,7 +516,7 @@
             IReadOnlyList<MarkazorContentEntry> editorEntries = EditorEntries;
             if (diagnostics?.Ready == true
                 && editorEntries.Count > 0
-                && string.IsNullOrWhiteSpace(documentPath))
+                && !HasDocument)
             {
                 await LoadArticleCoreAsync(editorEntries[0]).ConfigureAwait(false);
             }
@@ -813,6 +836,7 @@
 
         MarkdownDocument split = MarkdownContent.SplitDocument(document.Path, document.Markdown);
         metadata = EditorMetadataState.FromDocument(split);
+        metadata.IsDraft = isNew || IsDraftPath(document.Path);
         baseFrontMatter = metadata.FrontMatter;
         BodyMarkdown = split.Body;
         baseBodyMarkdown = split.Body;
