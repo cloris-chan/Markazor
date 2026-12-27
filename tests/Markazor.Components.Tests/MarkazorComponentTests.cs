@@ -1061,6 +1061,57 @@ public sealed class MarkazorComponentTests
         Assert.Contains("another account", component.Markup, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AccountChangeNeverDeletesThePreviousAccountsSavedCopy()
+    {
+        using BunitContext context = new();
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(true);
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult("[]");
+        storage.Setup<string>("saveDraft", _ => true).SetResult("saved");
+        storage.Setup<bool>("removeDraft", _ => true).SetResult(true);
+        FakeSession session = new() { GitHubAccountId = 12 };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, new FakeEditor(), session: session);
+        await GetMetadataInput(component, "Title").InputAsync(new() { Value = "First account" });
+        component.WaitForAssertion(() => Assert.Single(component.FindAll(".markazor-local-save")), TimeSpan.FromSeconds(3));
+        Assert.Equal("12\nowner\nrepo\nmain", Assert.Single(storage.Invocations["saveDraft"]).Arguments[0]);
+
+        session.GitHubAccountId = 34;
+        await WriterButton(component, "Refresh").ClickAsync(new());
+        await WriterButton(component, "New Draft").ClickAsync(new());
+        component.WaitForAssertion(() =>
+            Assert.Equal("34\nowner\nrepo\nmain", storage.Invocations["saveDraft"][^1].Arguments[0]), TimeSpan.FromSeconds(3));
+
+        Assert.DoesNotContain(storage.Invocations, invocation => invocation.Identifier == "removeDraft");
+    }
+
+    [Fact]
+    public async Task TemporaryIdentityFailurePausesEditsUntilTheOriginalAccountIsVerified()
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult("[]");
+        storage.Setup<string>("saveDraft", _ => true).SetResult("saved");
+        FakeSession session = new() { GitHubAccountId = 12 };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, new FakeEditor(), session: session);
+
+        session.GitHubAccountId = null;
+        await WriterButton(component, "Refresh").ClickAsync(new());
+        await GetMetadataInput(component, "Title").InputAsync(new() { Value = "Kept in the editor" });
+        Assert.Contains("Local recovery is paused", component.Markup, StringComparison.Ordinal);
+        Assert.True(WriterButton(component, "Save").HasAttribute("disabled"));
+        Assert.True(WriterButton(component, "Publish").HasAttribute("disabled"));
+        Assert.True(WriterButton(component, "Delete").HasAttribute("disabled"));
+
+        session.GitHubAccountId = 12;
+        await WriterButton(component, "Refresh").ClickAsync(new());
+        component.WaitForAssertion(() => Assert.Single(component.FindAll(".markazor-local-save")), TimeSpan.FromSeconds(3));
+        Assert.False(WriterButton(component, "Save").HasAttribute("disabled"));
+        var copy = Assert.Single(storage.Invocations["saveDraft"]);
+        Assert.Equal("12\nowner\nrepo\nmain", copy.Arguments[0]);
+        Assert.Contains("Kept in the editor", Assert.IsType<string>(copy.Arguments[3]), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

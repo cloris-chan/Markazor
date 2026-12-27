@@ -51,7 +51,11 @@
     {
         <p class="markazor-alert">@Catalog.Warning</p>
     }
-    @if (DocumentTargetChanged)
+    @if (HasDocument && AccountChanged && recoveryStore is null)
+    {
+        <p class="markazor-alert" role="alert">Refresh to verify the original GitHub account before writing this document.</p>
+    }
+    else if (DocumentTargetChanged)
     {
         <p class="markazor-alert" role="alert">The repository or branch changed, or another account is active. Your current editor still belongs to the previous target. Open an article from the new list to continue there.</p>
     }
@@ -208,7 +212,7 @@
                         <div class="markazor-document-state">
                             <span class="markazor-status-pill @(IsBusy || IsDirty ? "is-waiting" : "is-ready")" role="status">@(OperationText ?? DirtyText)</span>
                             <span>@WordCount words</span>
-                            @if (IsDirty && savedLocally is not null)
+                            @if (IsDirty && savedLocally is not null && !DocumentTargetChanged)
                             {
                                 <span class="markazor-local-save" role="status">@savedLocally</span>
                             }

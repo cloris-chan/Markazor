@@ -22,7 +22,10 @@ public partial class StudioWriterPanel
     private bool recovered;
     private bool disposed;
 
-    private bool AccountChanged => localDraft is not null && recoveryStore is not null && localDraft.Scope != recoveryStore.Scope;
+    private bool AccountChanged => localDraft is not null && localDraft.Scope != recoveryStore?.Scope;
+
+    private bool IsCurrentEdit(MarkazorLocalDraft draft, int version) =>
+        !disposed && draft == localDraft && version == editVersion && !DocumentTargetChanged;
 
     private async Task OpenRecoveryAsync()
     {
@@ -61,10 +64,10 @@ public partial class StudioWriterPanel
             string scope = $"{account}\n{target.Owner}\n{target.Name}\n{target.DefaultBranch}";
             recoveryStore = new(recoveryModule, scope);
             await RefreshCopiesAsync().ConfigureAwait(false);
-            if (HasDocument && !DocumentTargetChanged && localDraft is null)
+            if (HasDocument && !DocumentTargetChanged)
             {
-                localDraft = new(recoveryStore);
-                if (IsDirty)
+                localDraft ??= new(recoveryStore);
+                if (IsDirty && savedLocally is null)
                 {
                     QueueLocalSave();
                 }
@@ -89,7 +92,7 @@ public partial class StudioWriterPanel
     {
         savedLocally = null;
         editVersion++;
-        if (localDraft is not null && !disposed)
+        if (localDraft is not null && !disposed && !DocumentTargetChanged)
         {
             _ = SaveAfterPauseAsync(localDraft, editVersion);
         }
@@ -100,14 +103,14 @@ public partial class StudioWriterPanel
         try
         {
             await Task.Delay(200, CancellationToken.None).ConfigureAwait(false);
-            if (disposed || draft != localDraft || version != editVersion)
+            if (!IsCurrentEdit(draft, version))
             {
                 return;
             }
 
             await InvokeAsync(async () =>
             {
-                if (disposed || draft != localDraft || version != editVersion)
+                if (!IsCurrentEdit(draft, version))
                 {
                     return;
                 }
@@ -115,7 +118,7 @@ public partial class StudioWriterPanel
                 if (!IsDirty)
                 {
                     await draft.ClearAsync().ConfigureAwait(false);
-                    if (draft == localDraft && version == editVersion && !disposed)
+                    if (IsCurrentEdit(draft, version))
                     {
                         storageWarning = null;
                         await InvokeAsync(StateHasChanged).ConfigureAwait(false);
@@ -125,7 +128,7 @@ public partial class StudioWriterPanel
                 }
 
                 await RefreshImageReferencesAsync().ConfigureAwait(false);
-                if (disposed || draft != localDraft || version != editVersion)
+                if (!IsCurrentEdit(draft, version))
                 {
                     return;
                 }
@@ -135,7 +138,7 @@ public partial class StudioWriterPanel
                     [.. metadata.AdditionalFrontMatterLines],
                     [.. GetReferencedPendingAssets().Where(static a => a.RequiresUpload).Select(static a => a.RepositoryPath), .. missingImages]);
                 string result = await draft.SaveAsync(version, snapshot).ConfigureAwait(false);
-                if (disposed || draft != localDraft || version != editVersion)
+                if (!IsCurrentEdit(draft, version))
                 {
                     return;
                 }
@@ -153,7 +156,7 @@ public partial class StudioWriterPanel
         }
         catch (Exception ex) when (ex is JSException or InvalidOperationException or JsonException or TaskCanceledException)
         {
-            if (!disposed && localDraft == draft && editVersion == version)
+            if (IsCurrentEdit(draft, version))
             {
                 storageWarning = "Browser storage is unavailable. Your latest changes were not saved locally.";
                 await InvokeAsync(StateHasChanged).ConfigureAwait(false);
@@ -168,7 +171,9 @@ public partial class StudioWriterPanel
         recovered = false;
         savedLocally = null;
         missingImages.Clear();
-        if (previous is null)
+        // Leaving an editor opened by another account or branch must not
+        // delete the last saved copy belonging to that original target.
+        if (previous is null || previous.Scope != recoveryStore?.Scope)
         {
             return;
         }

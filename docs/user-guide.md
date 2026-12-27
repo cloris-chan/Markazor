@@ -128,6 +128,8 @@ Studio automatically saves unsent edits in IndexedDB after a short pause. Wait f
 
 On the same site, in the same browser profile, sign in with the same GitHub account and open **Write** for the original repository and branch. **Unsaved browser copies** shows the title, path and save time. Choose **Restore** to resume editing or **Discard copy** to remove that version. Restoring makes no commit. Saving, publishing or deleting successfully clears the corresponding browser copy.
 
+If the account, repository or branch changes, Studio keeps the previous browser copy. Return to the original account and branch and choose **Refresh** to resume. If GitHub cannot confirm the original account, keep the tab open until it can be verified.
+
 Browser storage can be cleared or run out of space. Copies remain on that device after you close the tab, so take care on shared computers. Clearing site data can erase unsaved work. If a warning appears, keep the tab open and save your work to GitHub or copy it elsewhere. Reinsert missing images or remove their references before saving.
 
 ### Review changes before publishing
