@@ -167,6 +167,8 @@ For an existing site, follow the [package upgrade guide](docs/user-guide.md#7-pa
 
 ## Local Verification
 
+Pushing a tag such as `vX.Y.Z` or `vX.Y.Z-preview.1` sets the release version for the assemblies, NuGet packages and generated site template. No version bump in the project files is needed. Local builds and the verify workflow use the .NET SDK default when no version is supplied. A manual release from a branch requires an explicit version.
+
 Source projects, tests, and the MinimalSite sample use `ProjectReference` to build against this checkout. The root `Directory.Packages.props` manages third-party package versions. Generated site repositories use NuGet references to `Markazor`, `Markazor.Api`, and `Markazor.Themes`; `Markazor.Core` is supplied through their package dependencies.
 
 The verify workflow also runs weekly on Monday at 06:17 UTC. It audits direct and transitive NuGet dependencies and the npm lockfile before building. Use the .NET 10 SDK and Node.js 24 to reproduce the checks locally.

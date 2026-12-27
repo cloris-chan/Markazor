@@ -46,8 +46,11 @@ jobs:
       - name: Resolve version
         id: version
         shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version = ./build/Get-MarkazorVersion.ps1 -Version '${{ inputs.version }}' -RefName '${{ github.ref_name }}'
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME }
+          $version = ./build/Get-MarkazorVersion.ps1 -Version $env:INPUT_VERSION -RefName $tag
           "value=$version" >> $env:GITHUB_OUTPUT
 
       - name: Restore and audit NuGet dependencies
@@ -61,7 +64,7 @@ jobs:
         run: dotnet build Markazor.slnx --configuration Release --no-restore -p:Version='${{ steps.version.outputs.value }}'
 
       - name: Test
-        run: dotnet test Markazor.slnx --configuration Release --no-build
+        run: dotnet test Markazor.slnx --configuration Release --no-build -p:Version='${{ steps.version.outputs.value }}'
 
       - name: Test service worker
         run: node --test tests/service-worker.test.mjs
