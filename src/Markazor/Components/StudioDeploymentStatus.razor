@@ -1,0 +1,72 @@
+@using Markazor.Client
+@inject IMarkazorDeploymentService Deployments
+
+<section class="markazor-deployment" aria-label="GitHub commit and deployment">
+    <span>
+        GitHub commit
+        <a href="@Commit.CommitUrl" title="@Commit.Sha" target="_blank" rel="noopener noreferrer"><code>@ShortSha</code></a>
+        on @Commit.Repository.Owner/@Commit.Repository.Name · @Commit.Repository.DefaultBranch
+    </span>
+    @if (Commit.ChangesSite)
+    {
+        <span class="markazor-status-pill @StateClass" role="status">@StatusText</span>
+        <div class="markazor-actions">
+            <button type="button" disabled="@checking" @onclick="RefreshAsync">Check deployment</button>
+            <a href="@Commit.ActionsUrl" target="_blank" rel="noopener noreferrer">Open Actions</a>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public required MarkazorSiteCommit Commit { get; set; }
+
+    private MarkazorSiteCommit? displayed;
+    private MarkazorDeploymentState state;
+    private int requestId;
+    private bool checking;
+
+    private string ShortSha => Commit.Sha[..Math.Min(7, Commit.Sha.Length)];
+
+    private string StatusText => checking ? "Checking deployment…" : state switch
+    {
+        MarkazorDeploymentState.Live => "Live on the production site",
+        MarkazorDeploymentState.Pending => "Deployment pending",
+        MarkazorDeploymentState.Failed => "Deployment workflow failed",
+        _ => "Deployment status unknown",
+    };
+
+    private string StateClass => checking ? "is-waiting" : state switch
+    {
+        MarkazorDeploymentState.Live => "is-ready",
+        MarkazorDeploymentState.Failed => "is-error",
+        _ => "is-waiting",
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (displayed != Commit)
+        {
+            displayed = Commit;
+            await RefreshAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        int request = ++requestId;
+        checking = Commit.ChangesSite;
+        state = MarkazorDeploymentState.Unknown;
+        if (!checking)
+        {
+            return;
+        }
+
+        MarkazorDeploymentState result = await Deployments.CheckAsync(Commit).ConfigureAwait(false);
+        if (request == requestId)
+        {
+            state = result;
+            checking = false;
+        }
+    }
+}

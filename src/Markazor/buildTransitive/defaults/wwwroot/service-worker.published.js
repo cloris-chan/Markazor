@@ -67,7 +67,7 @@ async function onActivate(event) {
 async function onFetch(event) {
     const request = event.request;
     const url = new URL(request.url);
-    if (request.method !== 'GET' || url.origin !== self.origin || url.pathname.startsWith('/api/')) {
+    if (request.method !== 'GET' || url.origin !== self.origin || url.pathname.startsWith('/api/') || url.pathname === '/_markazor/revision.txt') {
         return fetch(request);
     }
     const cache = await caches.open(cacheName);

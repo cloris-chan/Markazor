@@ -22,6 +22,22 @@ public sealed class StaticSiteGeneratorTests : IDisposable
         File.WriteAllText(Path.Combine(root, "public", "markazor.settings.json"), "{\"site\":{\"name\":\"My journal\",\"description\":\"A & B\",\"baseUrls\":[\"https://example.test\"]}}");
     }
 
+    [Theory]
+    [InlineData("push", "refs/heads/main", true)]
+    [InlineData("push", "refs/tags/main", false)]
+    [InlineData("pull_request", "refs/heads/main", false)]
+    [InlineData(null, null, false)]
+    public void OnlyBranchPushesStampTheSiteWithAnOpaqueRevision(string? trigger, string? gitRef, bool known)
+    {
+        const string Commit = "0123456789012345678901234567890123456789";
+        string revision = StaticSiteGenerator.GetBuildRevision(trigger, "owner/repository", gitRef, Commit);
+
+        Assert.Equal(known ? Markazor.Client.MarkazorSiteCommit.GetRevisionId("Owner/Repository", "main", Commit) : "unknown", revision);
+        Assert.DoesNotContain(Commit, revision, StringComparison.Ordinal);
+        Assert.DoesNotContain("owner", revision, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("unknown", StaticSiteGenerator.GetBuildRevision("push", "owner/repository", "refs/heads/main", "partial"));
+    }
+
     [Fact]
     public async Task GeneratesManifestFromTheSharedSettingsContract()
     {

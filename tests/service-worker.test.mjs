@@ -24,6 +24,7 @@ function createWorker() {
     '/_markazor/app.html',
     '/404.html',
     '/site.css',
+    '/_markazor/revision.txt',
     '/_markazor/content/drafts/private.md',
     '/drafts/assets/draft-only.png',
     '/assets/shared.png',
@@ -135,9 +136,10 @@ test('public cached assets are served while missing assets return 503', async ()
 test('API, cross-origin and non-GET requests bypass the static cache', async () => {
   const { request, state } = createWorker();
   await request('/api/setup/status');
+  await assert.rejects(request('/_markazor/revision.txt', { mode: 'cors' }), /Offline/);
   await request('https://other.example/resource');
   await request('/api/auth/github/start', { method: 'POST' });
-  assert.equal(state.network.length, 3);
+  assert.equal(state.network.length, 4);
 });
 
 test('installation excludes drafts and activation only removes older owned caches', async () => {
@@ -147,7 +149,7 @@ test('installation excludes drafts and activation only removes older owned cache
   assert.ok(state.installed.some(url => url.endsWith('/tags/c%23/index.html')));
   assert.ok(state.installed.some(url => url.endsWith('/_markazor/content/posts/C%23%20hello%25.md.json')));
   assert.ok(state.installed.every(url => !url.includes('#')));
-  assert.ok(state.installed.every(url => !url.includes('/drafts/')));
+  assert.ok(state.installed.every(url => !url.includes('/drafts/') && !url.includes('/revision.txt')));
   assert.ok(state.installed.some(url => url.endsWith('/assets/shared.png')));
   assert.ok(state.installed.every(url => !url.includes('/editor/') && !url.includes('markazor-markdown-editor.')));
   await context.onActivate({});

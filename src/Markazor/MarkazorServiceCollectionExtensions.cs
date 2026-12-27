@@ -26,6 +26,7 @@ public static class MarkazorServiceCollectionExtensions
         _ = services.AddScoped<MarkazorSetupDiagnosticsService>();
         _ = services.AddScoped<IMarkazorSetupDiagnosticsService>(
             static provider => provider.GetRequiredService<MarkazorSetupDiagnosticsService>());
+        _ = services.AddScoped<IMarkazorDeploymentService, MarkazorDeploymentService>();
         _ = services.AddScoped<MarkazorSettingsSyncService>();
         _ = services.AddScoped<IMarkazorSettingsSyncService>(
             static provider => provider.GetRequiredService<MarkazorSettingsSyncService>());

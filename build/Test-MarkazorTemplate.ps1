@@ -299,7 +299,27 @@ foreach ($file in @('theme.css', 'theme.js')) {
     }
 }
 Set-Content -LiteralPath $siteSettingsPath -Value $validSiteSettings -NoNewline
-dotnet publish $webProjectPath --configuration Release --no-restore --output $webPublishPath
+# Emulate one known push for the published Studio deployment check. These values
+# only apply to the fixture, including when verification itself runs on GitHub.
+$push = @{
+    GITHUB_EVENT_NAME = 'push'
+    GITHUB_REPOSITORY = 'author/site'
+    GITHUB_REF = 'refs/heads/main'
+    GITHUB_SHA = 'c' * 40
+}
+$original = @{}
+try {
+    foreach ($key in $push.Keys) {
+        $original[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, $push[$key])
+    }
+    dotnet publish $webProjectPath --configuration Release --no-restore --output $webPublishPath
+}
+finally {
+    foreach ($key in $original.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $original[$key])
+    }
+}
 dotnet publish $functionsProjectPath --configuration Release --no-restore --output $functionsPublishPath
 
 $functionsMetadata = Get-Content -Raw -LiteralPath (Join-Path $functionsPublishPath 'functions.metadata') | ConvertFrom-Json
@@ -322,6 +342,11 @@ if ((Get-FileHash -LiteralPath (Join-Path $functionsPublishPath 'markazor.settin
 }
 
 $publishedWebRoot = Join-Path $webPublishPath 'wwwroot'
+$revision = Get-Content -LiteralPath (Join-Path $publishedWebRoot '_markazor/revision.txt') -Raw
+$revisionInput = [Text.Encoding]::UTF8.GetBytes("AUTHOR/SITE`nmain`n$('C' * 40)")
+if ($revision -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($revisionInput))) {
+    throw 'The website revision does not match the deployment source.'
+}
 Assert-Files $publishedWebRoot @(
     '_markazor/content/posts/C# hello%.md.json', '_markazor/content/posts/first-update.md.json',
     'tags/c#/index.html', 'manifest.webmanifest', 'service-worker.js', 'service-worker-assets.js'

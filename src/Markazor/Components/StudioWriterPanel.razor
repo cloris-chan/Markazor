@@ -65,6 +65,10 @@
         <p class="@MessageClass" role="status">@message</p>
     }
 
+    @if (lastCommit is not null)
+    {
+        <StudioDeploymentStatus Commit="@lastCommit" />
+    }
     @if (storageWarning is not null)
     {
         <p class="markazor-warning" role="alert">@storageWarning</p>
@@ -348,6 +352,7 @@
     private const long MaxImageAssetBytes = MarkazorEditorAsset.MaxBytes;
     private const string AcceptedImageTypes = "image/png,image/jpeg,image/webp,image/gif";
     private MarkazorSetupStatus? status;
+    private MarkazorSiteCommit? lastCommit;
     private MarkazorRepositoryStatus? documentRepository;
     private MarkazorRepositoryDiagnostics? diagnostics;
     private MarkazorEditorConflict? conflict;
@@ -679,9 +684,10 @@
     {
         if (result.Succeeded && result.Value is not null)
         {
+            TrackCommit(result.CommitSha, !IsDraftPath(result.Value.Path));
             await ApplyCommittedDocumentAsync(result.Value, submittedVersion).ConfigureAwait(false);
             await RefreshEditorCatalogAsync().ConfigureAwait(false);
-            SetSuccess("Saved to GitHub.");
+            SetSuccess(IsDraftPath(result.Value.Path) ? "Saved to GitHub as a draft." : "Saved to GitHub.");
         }
         else
         {
@@ -752,6 +758,7 @@
 
             if (result.Succeeded)
             {
+                TrackCommit(result.CommitSha, !IsDraftPath(deletedPath));
                 selectedDrafts.Remove(deletedPath);
                 if (editVersion == submittedVersion)
                 {
@@ -802,10 +809,11 @@
 
             if (result.Succeeded && result.Value is not null)
             {
+                TrackCommit(result.CommitSha, changesSite: true);
                 selectedDrafts.Remove(draftPath);
                 await ApplyCommittedDocumentAsync(result.Value, submittedVersion).ConfigureAwait(false);
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
-                SetSuccess("Published. Static Web Apps deployment is pending.");
+                SetSuccess("Published to GitHub.");
             }
             else
             {
@@ -842,6 +850,7 @@
 
             if (result.Succeeded)
             {
+                TrackCommit(result.CommitSha, changesSite: true);
                 foreach (MarkazorDraftSelection draft in drafts)
                 {
                     selectedDrafts.Remove(draft.Path);
@@ -854,11 +863,7 @@
                 }
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
 
-                string commit = string.IsNullOrWhiteSpace(result.CommitSha)
-                    ? "the new commit"
-                    : result.CommitSha[..Math.Min(7, result.CommitSha.Length)];
-                SetSuccess(
-                    $"Published {result.PublishedDocuments.Count} drafts in {commit}. Static Web Apps deployment is pending.");
+                SetSuccess($"Published {result.PublishedDocuments.Count} drafts to GitHub.");
             }
             else
             {
@@ -1427,6 +1432,11 @@
         {
             selectedDrafts.Remove(entry.RelativePath);
         }
+    }
+
+    private void TrackCommit(string? commitSha, bool changesSite)
+    {
+        lastCommit = MarkazorSiteCommit.FromWrite(status?.Repository, commitSha, changesSite, status?.Site.PrimaryBaseUrl);
     }
 
     private void SetSuccess(string value)

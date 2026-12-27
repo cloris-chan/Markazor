@@ -20,6 +20,15 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
         SendAsync(CreateRequest(HttpMethod.Get, "user", accessToken),
             MarkazorCoreJsonSerializerContext.Default.GitHubUserResponse, cancellationToken);
 
+    public Task<MarkazorGitHubClientResult<GitHubWorkflowRunsResponse>> GetPushRunsAsync(
+        string commitSha, string branch, string accessToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitSha);
+        string filter = $"event=push&branch={Uri.EscapeDataString(NormalizeBranch(branch))}&head_sha={Uri.EscapeDataString(commitSha)}&per_page=100";
+        return SendAsync(CreateRequest(HttpMethod.Get, BuildRepositoryUri($"actions/runs?{filter}"), accessToken),
+            MarkazorCoreJsonSerializerContext.Default.GitHubWorkflowRunsResponse, cancellationToken);
+    }
+
     public async Task<MarkazorGitHubClientResult<MarkazorGitHubRepository>> GetRepositoryAsync(
         string accessToken,
         CancellationToken cancellationToken = default)

@@ -5,6 +5,33 @@ namespace Markazor.Core.GitHub;
 
 public sealed record GitHubUserResponse(long Id);
 
+public sealed class GitHubWorkflowRunsResponse
+{
+    [JsonPropertyName("workflow_runs")]
+    public IReadOnlyList<GitHubWorkflowRunResponse> Runs { get; init; } = [];
+}
+
+public sealed class GitHubWorkflowRunResponse
+{
+    public long Id { get; init; }
+
+    public string Path { get; init; } = string.Empty;
+
+    public string Event { get; init; } = string.Empty;
+
+    [JsonPropertyName("head_branch")]
+    public string HeadBranch { get; init; } = string.Empty;
+
+    [JsonPropertyName("head_sha")]
+    public string HeadSha { get; init; } = string.Empty;
+
+    public GitHubRepositoryResponse? Repository { get; init; }
+
+    public string Status { get; init; } = string.Empty;
+
+    public string? Conclusion { get; init; }
+}
+
 public sealed class GitHubRepositoryResponse
 {
     public string Name { get; init; } = string.Empty;

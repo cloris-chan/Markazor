@@ -795,16 +795,23 @@ public sealed class MarkazorComponentTests
         });
     }
 
-    [Fact]
-    public void SettingsSavesEditedPublicSettings()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SettingsSavesEditedPublicSettings(bool unchanged)
     {
         using BunitContext context = new();
         context.JSInterop.Mode = JSRuntimeMode.Loose;
         FakeSession session = new();
         FakeSettingsSyncService settingsSync = new();
+        if (unchanged)
+        {
+            settingsSync.NextSave = new(true, null, null, Version: new(new("edited-owner", "edited-repo", "trunk"), "saved", null));
+        }
         context.Services.AddSingleton<IMarkazorClientSession>(session);
         context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
+        context.Services.AddSingleton<IMarkazorDeploymentService>(new FakeDeployments());
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(settingsSync);
 
         IRenderedComponent<StudioSettingsPanel> component = context.Render<StudioSettingsPanel>();
@@ -833,6 +840,8 @@ public sealed class MarkazorComponentTests
         component.WaitForAssertion(() =>
         {
             MarkazorSiteSettings saved = Assert.IsType<MarkazorSiteSettings>(settingsSync.LastSettings);
+            Assert.Equal(!unchanged, component.Markup.Contains("https://github.com/edited-owner/edited-repo/commit/commit-sha", StringComparison.Ordinal));
+            Assert.Equal(!unchanged, component.Markup.Contains("Check deployment", StringComparison.Ordinal));
             Assert.Equal("Edited Site", saved.Site.Name);
             Assert.Equal("Edited site description.", saved.Site.Description);
             Assert.Equal([new Uri("https://site.example.test/"), new Uri("https://www.example.test/")], saved.Site.BaseUrls);
@@ -870,6 +879,7 @@ public sealed class MarkazorComponentTests
         context.Services.AddSingleton<IMarkazorClientSession>(session);
         context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
+        context.Services.AddSingleton<IMarkazorDeploymentService>(new FakeDeployments());
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(sync);
         IRenderedComponent<StudioSettingsPanel> component = context.Render<StudioSettingsPanel>();
         component.WaitForAssertion(() => Assert.Equal("Loaded from GitHub", GetInput(component, "Site Title").GetAttribute("value")));
@@ -926,6 +936,7 @@ public sealed class MarkazorComponentTests
         BunitContext context, FakeEditor editor, FakeCatalog? catalog = null, FakeSession? session = null)
     {
         context.JSInterop.Mode = JSRuntimeMode.Loose;
+        context.Services.AddSingleton<IMarkazorDeploymentService>(new FakeDeployments());
         context.Services.AddSingleton<IMarkazorClientSession>(session ?? new FakeSession());
         context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
@@ -939,6 +950,74 @@ public sealed class MarkazorComponentTests
 
     private static AngleSharp.Dom.IElement WriterButton(IRenderedComponent<StudioWriterPanel> component, string label) =>
         component.FindAll("button").Single(button => button.TextContent.Trim() == label);
+
+    [Fact]
+    public void DeploymentChecksNeverReplaceANewerResultOrWriteAnotherCommit()
+    {
+        using BunitContext context = new();
+        FakeDeployments deployments = new();
+        context.Services.AddSingleton<IMarkazorDeploymentService>(deployments);
+        TaskCompletionSource<MarkazorDeploymentState> slow = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        deployments.Results.Enqueue(slow.Task);
+        deployments.Results.Enqueue(Task.FromResult(MarkazorDeploymentState.Failed));
+        deployments.Results.Enqueue(Task.FromResult(MarkazorDeploymentState.Live));
+        MarkazorSiteCommit commit = new(new("owner", "blog", "prod"), "old-sha", true, null);
+        IRenderedComponent<StudioDeploymentStatus> status = context.Render<StudioDeploymentStatus>(
+            parameters => parameters.Add(panel => panel.Commit, commit));
+        Assert.Contains("Checking deployment", status.Markup, StringComparison.Ordinal);
+        status.Render(parameters => parameters.Add(panel => panel.Commit, commit with { Sha = "new-sha" }));
+        Assert.Contains("workflow failed", status.Markup, StringComparison.Ordinal);
+        slow.SetResult(MarkazorDeploymentState.Live);
+        status.WaitForAssertion(() => Assert.True(status.RenderCount >= 3));
+        Assert.Contains("workflow failed", status.Markup, StringComparison.Ordinal);
+        Assert.DoesNotContain("old-sha", status.Markup, StringComparison.Ordinal);
+        Assert.Equal("https://github.com/owner/blog/commit/new-sha", status.Find("a").GetAttribute("href"));
+        Assert.Contains("https://github.com/owner/blog/actions", status.Markup, StringComparison.Ordinal);
+        status.Find("button").Click();
+        Assert.Contains("Live on the production site", status.Markup, StringComparison.Ordinal);
+        Assert.Equal(["old-sha", "new-sha", "new-sha"], deployments.Checked.Select(item => item.Sha));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyPublicChangesOfferDeploymentChecks(bool draft)
+    {
+        using BunitContext context = new();
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(true);
+        string path = draft ? "drafts/one.md" : "posts/one.md";
+        FakeEditor editor = new()
+        {
+            SaveSucceeds = true,
+            WriteCommit = "save-commit",
+            NextDelete = new(true, null, CommitSha: "delete-commit"),
+        };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor,
+            new FakeCatalog([ContentEntry(path, "One", draft, "draft-sha")]));
+        WriterButton(component, "Save").Click();
+
+        Assert.Contains("https://github.com/owner/repo/commit/save-commit", component.Markup, StringComparison.Ordinal);
+        Assert.DoesNotContain("/commit/saved-sha", component.Markup, StringComparison.Ordinal);
+        Assert.Equal(!draft, component.Markup.Contains("Check deployment", StringComparison.Ordinal));
+        WriterButton(component, "Delete").Click();
+        Assert.Contains("https://github.com/owner/repo/commit/delete-commit", component.Markup, StringComparison.Ordinal);
+        Assert.Equal(!draft, component.Markup.Contains("Open Actions", StringComparison.Ordinal));
+    }
+
+    private sealed class FakeDeployments : IMarkazorDeploymentService
+    {
+        public List<MarkazorSiteCommit> Checked { get; } = [];
+
+        public Queue<Task<MarkazorDeploymentState>> Results { get; } = new();
+
+        public Task<MarkazorDeploymentState> CheckAsync(MarkazorSiteCommit commit, CancellationToken cancellationToken = default)
+        {
+            Checked.Add(commit);
+            return Results.TryDequeue(out Task<MarkazorDeploymentState>? result)
+                ? result
+                : Task.FromResult(MarkazorDeploymentState.Unknown);
+        }
+    }
 
     private static readonly string[] RecoveryExtraMetadata = ["custom: retained"];
     private static readonly string[] RecoveryPendingImages = ["drafts/assets/one.png"];
@@ -1571,6 +1650,7 @@ public sealed class MarkazorComponentTests
         catalog.EnqueueRefresh(
             [ContentEntry("posts/hello.md", "Hello", isDraft: false, sha: "post-sha")]);
         TaskCompletionSource<MarkazorEditorOperationResult<MarkazorEditorDocument>> published = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.Services.AddSingleton<IMarkazorDeploymentService>(new FakeDeployments());
         FakeEditor editor = new() { PublishTask = published.Task };
         context.Services.AddSingleton<IMarkazorClientSession>(session);
         context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
@@ -1615,13 +1695,14 @@ public sealed class MarkazorComponentTests
                 Draft body
                 """,
                 "post-sha"),
-            null));
+            null, CommitSha: "publish-commit"));
         await Task.WhenAll(publishing, duplicateClick);
 
         component.WaitForAssertion(() =>
         {
             Assert.Equal(1, editor.PublishCount);
-            Assert.Contains("Static Web Apps deployment is pending.", component.Markup, StringComparison.Ordinal);
+            Assert.Contains("Deployment status unknown", component.Markup, StringComparison.Ordinal);
+            Assert.Contains("https://github.com/owner/repo/commit/publish-commit", component.Markup, StringComparison.Ordinal);
             Assert.Contains("posts/hello.md", component.Markup, StringComparison.Ordinal);
             Assert.DoesNotContain("drafts/hello.md", component.Markup, StringComparison.Ordinal);
             Assert.Equal("drafts/hello.md", editor.LastPublishedDraftPath);
@@ -1687,6 +1768,7 @@ public sealed class MarkazorComponentTests
         MarkazorContentEntry betaDraft = ContentEntry("drafts/beta.md", "Beta Draft", isDraft: true, sha: "d2");
         MarkazorContentEntry existingPost = ContentEntry("posts/first.md", "First Post", isDraft: false, sha: "p1");
         FakeCatalog catalog = new([alphaDraft, betaDraft, existingPost]);
+        context.Services.AddSingleton<IMarkazorDeploymentService>(new FakeDeployments());
         FakeEditor editor = new()
         {
             BatchPublishResult = new(
@@ -1726,6 +1808,7 @@ public sealed class MarkazorComponentTests
         catalog.EnqueueRefresh([alphaDraft, existingPost, ContentEntry("posts/beta.md", "Beta", isDraft: false, sha: "p2")]);
         component.Find(".markazor-publish-selected").Click();
 
+        Assert.Contains("https://github.com/owner/repo/commit/batch-sha", component.Markup, StringComparison.Ordinal);
         MarkazorDraftSelection published = Assert.Single(editor.LastBatchPublishedDrafts);
         Assert.Equal("drafts/beta.md", published.Path);
         Assert.Equal("d2", published.Sha);
@@ -2098,6 +2181,8 @@ public sealed class MarkazorComponentTests
 
         public bool SaveSucceeds { get; init; }
 
+        public string? WriteCommit { get; init; }
+
         public string? LastSavedPath { get; private set; }
 
         public string? LastSavedMarkdown { get; private set; }
@@ -2159,7 +2244,7 @@ public sealed class MarkazorComponentTests
                 return Task.FromResult(new MarkazorEditorOperationResult<MarkazorEditorDocument>(
                     true,
                     new MarkazorEditorDocument(path, markdown, "saved-sha"),
-                    null));
+                    null, CommitSha: WriteCommit));
             }
 
             return Task.FromResult(new MarkazorEditorOperationResult<MarkazorEditorDocument>(

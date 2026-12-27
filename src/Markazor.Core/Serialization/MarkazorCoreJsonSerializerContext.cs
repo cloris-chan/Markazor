@@ -17,6 +17,7 @@ namespace Markazor.Core.Serialization;
 [JsonSerializable(typeof(GitHubCreateCommitResponse))]
 [JsonSerializable(typeof(GitHubCreateTreeRequest))]
 [JsonSerializable(typeof(GitHubRefResponse))]
+[JsonSerializable(typeof(GitHubWorkflowRunsResponse))]
 [JsonSerializable(typeof(GitHubUserResponse))]
 [JsonSerializable(typeof(GitHubRepositoryResponse))]
 [JsonSerializable(typeof(GitHubTreeResponse))]

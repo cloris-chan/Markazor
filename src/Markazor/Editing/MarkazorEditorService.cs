@@ -93,7 +93,7 @@ public sealed class MarkazorEditorService(
         MarkazorEditorDocument document = new(path, markdown, result.Value.Sha);
         catalog.UpsertDocument(document.Path, document.Markdown, document.Sha);
 
-        return new MarkazorEditorOperationResult<MarkazorEditorDocument>(true, document, null);
+        return new(true, document, null, CommitSha: result.Value.CommitSha);
     }
 
     public async Task<MarkazorEditorOperationResult> DeleteAsync(string path, string? sha, CancellationToken cancellationToken = default)
@@ -116,7 +116,7 @@ public sealed class MarkazorEditorService(
         {
             catalog.Remove(path);
 
-            return new MarkazorEditorOperationResult(true, null);
+            return new(true, null, CommitSha: result.Value?.CommitSha);
         }
 
         MarkazorEditorConflict? conflict = result.Kind == MarkazorGitHubClientResultKind.Conflict ? await LoadConflictAsync(path, string.Empty, cancellationToken).ConfigureAwait(false) : null;
@@ -279,7 +279,7 @@ public sealed class MarkazorEditorService(
 
         catalog.UpsertDocument(document.Path, document.Markdown, document.Sha);
 
-        return new MarkazorEditorOperationResult<MarkazorEditorDocument>(true, document, null);
+        return new(true, document, null, CommitSha: write.Value.CommitSha);
     }
 
     public async Task<MarkazorBatchPublishResult> PublishDraftsAsync(
@@ -423,7 +423,7 @@ public sealed class MarkazorEditorService(
         MarkazorEditorDocument document = new(normalizedPath, markdown, documentBlob.Value.Sha);
         catalog.UpsertDocument(document.Path, document.Markdown, document.Sha);
 
-        return new MarkazorEditorOperationResult<MarkazorEditorDocument>(true, document, null);
+        return new(true, document, null, CommitSha: write.Value.CommitSha);
     }
 
     private async Task<MarkazorBatchPublishResult> PublishDraftsAttemptAsync(

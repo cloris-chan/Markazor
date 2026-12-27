@@ -8,6 +8,7 @@ using System.Xml;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
 using AngleSharp.Html.Parser;
+using Markazor.Client;
 using Markazor.Components;
 using Markazor.Configuration;
 using Markazor.Content;
@@ -25,6 +26,19 @@ namespace Markazor.Build;
 internal static class StaticSiteGenerator
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    internal static string GetBuildRevision(string? eventName, string? repository, string? gitRef, string? sha)
+    {
+        const string Heads = "refs/heads/";
+        if (eventName != "push" || string.IsNullOrWhiteSpace(repository)
+            || gitRef is null || !gitRef.StartsWith(Heads, StringComparison.Ordinal) || gitRef.Length == Heads.Length
+            || sha is not { Length: 40 } || !sha.All(char.IsAsciiHexDigit))
+        {
+            return "unknown";
+        }
+
+        return MarkazorSiteCommit.GetRevisionId(repository, gitRef[Heads.Length..], sha);
+    }
 
     public static async Task<int> GenerateAsync(string repositoryRoot, string webRoot, CancellationToken cancellationToken = default)
     {
@@ -94,6 +108,10 @@ internal static class StaticSiteGenerator
         MarkazorReaderService reader = new(client, options);
         List<StaticPage> pages = CreatePages(reader, articles);
         Directory.CreateDirectory(Path.Combine(output, "_markazor"));
+        string revision = GetBuildRevision(Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME"),
+            Environment.GetEnvironmentVariable("GITHUB_REPOSITORY"), Environment.GetEnvironmentVariable("GITHUB_REF"),
+            Environment.GetEnvironmentVariable("GITHUB_SHA"));
+        await File.WriteAllTextAsync(Path.Combine(output, MarkazorSiteCommit.RevisionPath), revision, cancellationToken).ConfigureAwait(false);
         await File.WriteAllTextAsync(Path.Combine(output, "_markazor", "app.html"), shell, cancellationToken).ConfigureAwait(false);
         foreach (string route in new[] { "studio", "studio/write", "studio/settings", "studio/setup", "studio/setup/github-callback" })
         {

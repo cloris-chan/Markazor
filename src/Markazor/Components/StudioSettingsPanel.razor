@@ -183,6 +183,10 @@
             {
                 <p class="@SettingsMessageClass" role="status">@settingsMessage</p>
             }
+            @if (lastCommit is not null)
+            {
+                <StudioDeploymentStatus Commit="@lastCommit" />
+            }
             @if (settingsConflict?.Version is { } remote)
             {
                 <section class="markazor-conflict" aria-label="Settings conflict">
@@ -272,6 +276,7 @@
     private string? settingsMessage;
     private MarkazorSettingsForm settingsForm = MarkazorSettingsForm.Empty;
     private MarkazorSettingsVersion? settingsVersion;
+    private MarkazorSiteCommit? lastCommit;
     private MarkazorSettingsSyncResult? settingsConflict;
     private string? settingsReadError;
     private bool settingsFormDirty;
@@ -294,7 +299,7 @@
         : !string.IsNullOrWhiteSpace(errorMessage) ? "Unavailable"
         : isLocalPreview ? "Local preview" : !IsWorkspaceVisible ? "Authorization required"
         : !MarkazorSetupReadiness.HasRepositoryConfiguration(status)
-        ? (settingsSaved ? "Waiting for deployment" : "Add site details")
+        ? (settingsSaved ? "Saved to GitHub" : "Add site details")
         : diagnostics is null ? "Not checked" : diagnostics.Ready ? "Ready" : "Needs attention";
 
     private string ReadyClass => !isBusy && !isLoading && string.IsNullOrWhiteSpace(errorMessage)
@@ -489,6 +494,7 @@
                 settingsReadError = null;
                 settingsSaved = false;
                 settingsMessage = null;
+                lastCommit = null;
                 settingsForm = await CreateRepositorySettingsFormAsync().ConfigureAwait(false);
             }
 
@@ -550,14 +556,16 @@
 
         try
         {
+            MarkazorSiteSettings submitted = settingsForm.ToSettings();
             MarkazorSettingsSyncResult result =
-                await SettingsSync.SaveAsync(settingsForm.ToSettings(), settingsVersion, selectedSiteIcon).ConfigureAwait(false);
+                await SettingsSync.SaveAsync(submitted, settingsVersion, selectedSiteIcon).ConfigureAwait(false);
 
             settingsMessageIsSuccess = result.Succeeded;
             settingsSaved = result.Succeeded;
             if (result.Succeeded)
             {
                 settingsVersion = result.Version;
+                lastCommit = MarkazorSiteCommit.FromWrite(result.Version?.Repository, result.CommitSha, true, submitted.Site.PrimaryBaseUrl);
                 settingsFormDirty = false;
                 ClearSelectedIcon();
             }
@@ -569,7 +577,7 @@
             settingsMessage = result.Succeeded
                 ? string.IsNullOrWhiteSpace(result.CommitSha)
                     ? "These settings are already saved. Return to Setup to check the connection."
-                    : "Settings saved. Wait for the Azure deployment to finish, then return to Setup to check the connection."
+                    : "Settings saved to GitHub. Once deployed, return to Setup to check the connection."
                 : result.Message ?? "Unable to save settings.";
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)

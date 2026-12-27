@@ -368,6 +368,7 @@ public sealed class MarkazorEditorServiceTests
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
+        Assert.Equal("commit-sha", result.CommitSha);
         MarkazorContentEntry entry = Assert.Single(catalog.Entries);
         Assert.Equal("Saved title", entry.Title);
         Assert.Equal("new-sha", entry.Sha);
@@ -436,6 +437,7 @@ public sealed class MarkazorEditorServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
+        Assert.Equal("commit-2", result.CommitSha);
         Assert.Equal("document-blob", result.Value?.Sha);
         Assert.Equal("Saved title", Assert.Single(catalog.Entries).Title);
         RecordedRequest[] blobRequests =
@@ -572,6 +574,7 @@ public sealed class MarkazorEditorServiceTests
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
+        Assert.Equal("commit-2", result.CommitSha);
         Assert.Equal("posts/new-draft.md", result.Value?.Path);
         Assert.Contains("draft: false", result.Value?.Markdown, StringComparison.Ordinal);
         Assert.Equal("posts/new-draft.md", Assert.Single(catalog.Entries).RelativePath);
@@ -645,6 +648,7 @@ public sealed class MarkazorEditorServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
+        Assert.Equal("commit-2", result.CommitSha);
         Assert.Equal("posts/hello.md", result.Value?.Path);
         Assert.Contains("Edited body", result.Value?.Markdown, StringComparison.Ordinal);
         Assert.Contains("draft: false", result.Value?.Markdown, StringComparison.Ordinal);
@@ -795,6 +799,20 @@ public sealed class MarkazorEditorServiceTests
 
 
     [Fact]
+    public async Task DeletePreservesTheCommitEvenWhenGitHubReturnsNoContent()
+    {
+        using EditorHandler handler = new();
+        handler.Enqueue(HttpStatusCode.OK, """{"content":null,"commit":{"sha":"deleted-in-commit"}}""");
+        using FakeSession session = new(handler);
+
+        MarkazorEditorOperationResult result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
+            .DeleteAsync("posts/hello.md", "blob-sha", TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("deleted-in-commit", result.CommitSha);
+    }
+
+    [Fact]
     public async Task DeleteConflictReturnsLatestShaForExplicitSecondDelete()
     {
         using EditorHandler handler = new();
@@ -932,6 +950,7 @@ public sealed class MarkazorEditorServiceTests
             .SaveAsync("posts/current.md", "Changed", "old", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
+        Assert.Equal("new-commit", result.CommitSha);
         Assert.Equal("new-blob", result.Value?.Sha);
         Assert.Contains("\"parents\":[\"commit-1\"]", handler.Requests[^2].Body, StringComparison.Ordinal);
         Assert.Equal(HttpMethod.Patch, handler.Requests[^1].Method);

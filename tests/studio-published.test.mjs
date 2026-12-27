@@ -218,6 +218,7 @@ test('published Studio restores an unsaved new draft and its original image afte
     canvas.width = canvas.height = 27;
     return canvas.toDataURL('image/png').split(',')[1];
   });
+  await first.getByLabel('Insert image', { exact: true }).click();
   await first.locator('input[type=file]').setInputFiles({ name: 'untitled.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
   await first.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 27 &&
     document.querySelector('.markazor-markdown-editor-fallback').value.includes('../drafts/assets/'));
@@ -250,4 +251,191 @@ test('published Studio restores an unsaved new draft and its original image afte
   assert.equal(await third.locator('.markazor-recovery-row').count(), 0);
   assert.deepEqual(mutations, []);
   assert.deepEqual(errors, []);
+});
+
+// Keep the real trimmed client and Git data protocol in the test. The repository
+// and Actions responses are local fixtures, so no external writes are possible.
+async function fixtureRepository(context, origin) {
+  const draft = 'drafts/hello.md';
+  const blobs = new Map();
+  const addBlob = content => {
+    const id = String(blobs.size + 1).padStart(40, '0');
+    blobs.set(id, Buffer.from(content));
+    return id;
+  };
+  const git = {
+    head: 'a'.repeat(40),
+    files: new Map([[draft, addBlob('---\ntitle: Hello\nslug: hello\ndraft: true\n---\nOriginal paragraph')]]),
+    commits: 0,
+    conclusion: null,
+    live: false,
+    requests: [],
+    unexpected: [],
+    read(path) { return blobs.get(this.files.get(path)); },
+  };
+  let staged;
+  let candidate;
+  const ref = () => ({ ref: 'refs/heads/main', object: { sha: git.head, type: 'commit' } });
+  const tree = (sha, files) => ({
+    sha, truncated: false, tree: [...files].map(([path, sha]) => ({ path, sha, mode: '100644', type: 'blob' })),
+  });
+  const blob = sha => ({ sha, encoding: 'base64', content: blobs.get(sha).toString('base64') });
+  await context.route(origin + '/api/setup/status', route => route.fulfill({ json: {
+    ready: true, settingsFileExists: true, missingSettings: [],
+    site: { name: 'Local site', baseUrls: [origin + '/'] },
+    github: { clientId: 'local-test' },
+    repository: { owner: 'author', name: 'site', defaultBranch: 'main' },
+    theme: { name: 'default' },
+    expectedStaticWebAppsBuildSettings: { appLocation: 'src/Site.Web', apiLocation: 'src/Site.Functions', outputLocation: 'wwwroot' },
+  } }));
+  await context.route(origin + '/api/auth/github/refresh', route => route.fulfill({ json: {
+    accessToken: 'local-fixture-token', accessTokenExpiresAtUtc: '2099-12-01T01:00:00Z',
+  } }));
+  await context.route(origin + '/_markazor/revision.txt*', route => git.live ? route.continue() : route.fulfill({ body: 'unknown' }));
+  await context.route('https://api.github.com/**', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const method = request.method();
+    const path = decodeURIComponent(url.pathname);
+    git.requests.push(method + ' ' + path);
+    const respond = (json, status = 200) => route.fulfill({ status, json });
+    const input = request.postData() ? request.postDataJSON() : null;
+    if (method === 'GET' && path === '/user') return respond({ id: 111 });
+    if (method === 'GET' && path === '/repos/author/site') {
+      return respond({ name: 'site', full_name: 'author/site', default_branch: 'main', permissions: { pull: true, push: true } });
+    }
+    const endpoint = path.replace(/^\/repos\/author\/site\//, '');
+    if (method === 'GET') {
+      if (endpoint === 'git/ref/heads/main') return respond(ref());
+      if (endpoint === 'git/commits/' + git.head) return respond({ sha: git.head, tree: { sha: 'tree-' + git.head } });
+      if (endpoint === 'git/trees/tree-' + git.head) return respond(tree('tree-' + git.head, git.files));
+      if (endpoint.startsWith('git/blobs/')) return respond(blob(endpoint.split('/').pop()));
+      if (endpoint.startsWith('contents/')) {
+        const file = endpoint.slice('contents/'.length);
+        return git.files.has(file) ? respond({ ...blob(git.files.get(file)), path: file }) : respond({ message: 'Not found' }, 404);
+      }
+      if (endpoint === 'actions/runs' && url.searchParams.get('head_sha') === git.head &&
+        url.searchParams.get('branch') === 'main' && url.searchParams.get('event') === 'push') {
+        return respond({ workflow_runs: [{
+          id: 71, repository: { full_name: 'author/site' }, head_sha: git.head, head_branch: 'main', event: 'push',
+          path: '.github/workflows/azure-static-web-apps-test.yml',
+          status: git.conclusion ? 'completed' : 'in_progress', conclusion: git.conclusion,
+        }] });
+      }
+    }
+    if (method === 'POST' && endpoint === 'git/blobs') return respond({ sha: addBlob(Buffer.from(input.content, 'base64')) }, 201);
+    if (method === 'POST' && endpoint === 'git/trees' && input.base_tree === 'tree-' + git.head) {
+      staged = new Map(git.files);
+      for (const entry of input.tree) {
+        if (entry.sha === null) staged.delete(entry.path);
+        else staged.set(entry.path, entry.sha || addBlob(entry.content));
+      }
+      return respond(tree('candidate', staged), 201);
+    }
+    if (method === 'POST' && endpoint === 'git/commits' && input.parents[0] === git.head && input.tree === 'candidate') {
+      candidate = (git.commits === 0 ? 'b' : 'c').repeat(40);
+      return respond({ sha: candidate }, 201);
+    }
+    if (method === 'PATCH' && endpoint === 'git/refs/heads/main' && input.sha === candidate && !input.force) {
+      git.head = candidate;
+      git.files = staged;
+      git.commits++;
+      return respond(ref());
+    }
+    git.unexpected.push(method + ' ' + endpoint);
+    return respond({ message: 'Unexpected fixture request' }, 400);
+  });
+  return git;
+}
+
+test('two Studio tabs keep the selected revision, stage and promote an image, then verify the deployed commit', { timeout: 90000 }, async t => {
+  const { browser, origin } = await openPublishedSite(t);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
+  context.setDefaultTimeout(10000);
+  const git = await fixtureRepository(context, origin);
+  const errors = [];
+  async function writer() {
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(origin + '/studio/write');
+    await page.locator('.is-muya-ready').waitFor({ timeout: 20000 });
+    return page;
+  }
+  async function append(page, text) {
+    await page.locator('.mu-paragraph-content').first().click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(text);
+    await page.waitForFunction(text => document.querySelector('.markazor-markdown-editor-fallback')?.value.includes(text), text);
+  }
+  const button = (page, name) => page.getByRole('button', { name, exact: true });
+  const review = await writer();
+  try {
+    await review.getByRole('checkbox', { name: 'Select Hello' }).check();
+    const edit = await writer();
+    await append(edit, ' Current draft.');
+    const png = await edit.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 23;
+      return canvas.toDataURL('image/png').split(',')[1];
+    });
+    await edit.getByLabel('Insert image', { exact: true }).click();
+    await edit.locator('input[type=file]').setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+    await edit.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 23);
+    await edit.locator('.markazor-local-save').waitFor();
+    await button(edit, 'Save').click();
+    await edit.getByText('Saved to GitHub as a draft.', { exact: true }).waitFor();
+    assert.equal(git.commits, 1);
+    assert.equal(await edit.locator('.markazor-deployment a').getAttribute('href'), 'https://github.com/author/site/commit/' + git.head);
+    assert.equal(await button(edit, 'Check deployment').count(), 0);
+    const image = [...git.files.keys()].find(path => path.startsWith('drafts/assets/'));
+    assert.ok(image && git.read('drafts/hello.md').toString().includes('../' + image));
+    assert.equal(git.read(image).toString('base64'), png);
+    assert.equal(git.files.size, 2);
+    await edit.close();
+
+    await review.bringToFront();
+    await review.locator('.markazor-publish-selected').click();
+    await review.getByText(/Review the files and select the drafts again/).waitFor();
+    assert.equal(git.commits, 1);
+    assert.equal(await review.locator('.markazor-publish-selected').count(), 0);
+    await append(review, ' Earlier draft.');
+    await button(review, 'Publish').click();
+    const comparison = review.locator('.markazor-conflict textarea');
+    await comparison.first().waitFor();
+    assert.match(await comparison.first().inputValue(), /Earlier draft/);
+    assert.match(await comparison.last().inputValue(), /Current draft/);
+    assert.equal(git.commits, 1);
+    review.once('dialog', dialog => dialog.accept());
+    await button(review, 'Use GitHub version').click();
+    await review.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 23);
+    await button(review, 'Publish').click();
+    const state = review.locator('.markazor-deployment [role=status]');
+    await review.getByText('Deployment pending', { exact: true }).waitFor();
+    assert.equal(git.commits, 2);
+    assert.equal(git.head, 'c'.repeat(40));
+    assert.equal(git.files.has('drafts/hello.md'), false);
+    assert.ok(git.files.has(image), 'Other drafts can still use the shared blob');
+    const publicPath = image.slice('drafts/'.length);
+    assert.equal(git.files.get(publicPath), git.files.get(image));
+    assert.ok(git.read('posts/hello.md').toString().includes('../' + publicPath));
+    assert.ok(!git.read('posts/hello.md').toString().includes('drafts/assets/'));
+    assert.equal(await review.locator('.markazor-deployment a').first().getAttribute('href'), 'https://github.com/author/site/commit/' + git.head);
+    git.conclusion = 'failure';
+    await button(review, 'Check deployment').click();
+    await review.getByText('Deployment workflow failed', { exact: true }).waitFor();
+    git.conclusion = 'success';
+    await button(review, 'Check deployment').click();
+    await review.getByText('Deployment status unknown', { exact: true }).waitFor();
+    git.live = true;
+    await button(review, 'Check deployment').click();
+    await review.getByText('Live on the production site', { exact: true }).waitFor();
+    assert.equal(await state.textContent(), 'Live on the production site');
+    assert.equal(git.commits, 2, 'Checking status must never resubmit a write');
+    assert.deepEqual(git.unexpected, []);
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    const screens = await Promise.all(context.pages().map(page => page.locator('body').innerText().catch(() => 'closed')));
+    throw new Error([error.message, ...errors, ...git.unexpected, ...git.requests.slice(-10), ...screens].join('\n'), { cause: error });
+  }
 });
