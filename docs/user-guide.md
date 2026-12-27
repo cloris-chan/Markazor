@@ -108,35 +108,71 @@ Choose **Open Settings** and fill in your site's details. Setup carries over you
 
 A PNG **Site Icon** is optional (up to 512 KB). It is saved to `assets/site-icon.png`.
 
-Choose **Save Settings**. This saves `public/markazor.settings.json` to your GitHub repository and triggers another Azure deployment. If the file already matches, no new commit is needed.
+Choose **Save Settings** to update `public/markazor.settings.json`. Settings loads the current file from the repository and branch you are editing. When you also choose a new icon, Studio checks both files and saves them in one commit. Saving text alone leaves the icon untouched. If the settings already match and you did not select an icon, Studio skips the commit.
 
-Wait for the deployment to succeed in GitHub **Actions**, then choose **Check setup** or return to `/studio/setup` and select **Check again**. When repository checks pass, the page shows **Ready to write** and enables **Open Write**. Expand **Connection details** only if you need to investigate a failed check.
+If another author has changed the files, compare the two versions. **Use GitHub settings** replaces your edits and clears the selected icon. **Keep my edits for review** keeps your form and lets you adjust it before saving against the version you reviewed.
+
+After a change, [check the deployment](#check-a-deployment), then choose **Check setup** or return to `/studio/setup` and select **Check again**. When repository checks pass, the page shows **Ready to write** and enables **Open Write**.
 
 ## 4. Write Your First Post
 
 1. Open **Write** and expand **New draft**.
-2. Enter a title, keep the suggested slug, and select **New Draft**. The slug becomes part of the published URL.
-3. Write directly in the styled article editor. Headings, lists, tables, links, and code appear as you edit. **Document details** lets you change the title, slug, and other metadata.
-4. Choose **Save** to keep the draft, or **Publish** to make it public.
-5. Wait for the Azure deployment to finish, then open the public site.
+2. Enter a title, review the suggested slug and select **New Draft**. The slug becomes part of the public URL.
+3. Write in the article editor. Open **Document details** to edit the title, slug, path and other fields.
+4. Choose **Save** to commit the draft to GitHub. Choose **Publish** when you want to move it into `posts/`. You can publish directly from the editor.
+5. Follow the commit link and use **Check deployment** to verify the public site.
 
-Studio reads GitHub directly, so saved files appear there immediately. The public site updates after deployment. Drafts stay in the repository and are excluded from the published site.
+### Keep a browser copy
 
-Select text to show formatting tools for bold, italic, strikethrough, inline code, and links. Use **Insert** to add a heading, list, quote, table, code block, or divider after the current block. You can also type `/` in an empty paragraph, then type a block name and press **Enter**. Hover over a block (or tap it on a touch screen) to reveal its handle on the left. Choose the handle to change the block's type, duplicate it, add a paragraph, or delete it.
+Studio automatically saves unsent edits in IndexedDB after a short pause. Wait for **Saved in this browser** before closing the tab. The copy includes your text, document fields, path, starting GitHub revision and referenced images awaiting upload. Each tab keeps a separate copy. Renaming a new draft does not create a second one.
 
-Markdown shortcuts work as you type: `## ` starts a section heading and `- ` starts a list. **Ctrl/Cmd+B** and **Ctrl/Cmd+I** toggle bold and italic. The magnifying glass searches the article; **Enter** finds the next match and **Escape** closes search. Use **Image** to insert a URL or upload a local PNG, JPEG, WebP, or GIF; you can also paste or drop an image into the editor. Images upload to the repository when you save or publish. Each file can be up to 8 MB. On small screens, toolbar actions use icons with the same functions.
+On the same site, in the same browser profile, sign in with the same GitHub account and open **Write** for the original repository and branch. **Unsaved browser copies** shows the title, path and save time. Choose **Restore** to resume editing or **Discard copy** to remove that version. Restoring makes no commit. Saving, publishing or deleting successfully clears the corresponding browser copy.
+
+Browser storage can be cleared or run out of space. Copies remain on that device after you close the tab, so take care on shared computers. Clearing site data can erase unsaved work. If a warning appears, keep the tab open and save your work to GitHub or copy it elsewhere. Reinsert missing images or remove their references before saving.
+
+### Review changes before publishing
+
+The folder determines the read-only status in **Document details**. New drafts belong directly under `drafts/`. Saving an article in `posts/` keeps it public. Before a public write, Studio checks the slug, category and each tag against the same path rules as the site build. Chinese names are supported. Use at most 120 characters per segment and avoid slashes, trailing dots or spaces, and reserved filenames. For example, replace a tag like `CI/CD` with `CI-CD`. Studio checks for duplicate routes across the current branch, including names that differ only by case. You can still save a draft while correcting a public route warning.
+
+To publish several drafts at once, select the versions you have reviewed, save any changes in the open draft, then choose **Publish selected**. Only selected drafts visible under the current filter are included. If a file changed, disappeared or would replace a published file, the whole batch stops. Review the affected files and select them again.
+
+When GitHub has a newer version, Studio keeps your input for comparison. **Use GitHub version** discards local edits after confirmation. **Save editor over latest** updates the reviewed version and keeps a draft unpublished. **Create draft copy** keeps the local text in a new draft for you to review and save. If you want to delete a changed file, load the current version and confirm **Delete** again.
+
+The article filter searches titles and paths. If a list refresh fails after a commit, use **Refresh** to reload the list. You can check the commit link before trying another write.
+
+### Insert and format content
+
+Select text to show tools for bold, italic, strikethrough, inline code and links. Use **Insert** to add a heading, list, quote, table, code block or divider. You can also type `/` in an empty paragraph, then type a block name and press **Enter**. Hover over a block or tap it on a touch screen to reveal its handle. Use the handle to change the block type, duplicate it, add a paragraph or delete it.
+
+Type `## ` to start a section heading and `- ` to start a list. **Ctrl/Cmd+B** and **Ctrl/Cmd+I** toggle bold and italic. The magnifying glass searches the current article. **Enter** finds the next match and **Escape** closes search. On small screens, the toolbar uses icons for the same actions.
+
+Use **Image** to insert a URL or upload a local PNG, JPEG, WebP or GIF up to 8 MB. You can also paste or drop an image into the editor. Only actual image references trigger an upload. Removing the image from the document before saving cancels that upload. A path inside a code example does not count.
+
+- **Draft images** go into `drafts/assets/` on **Save**. Studio loads them from GitHub when you reopen the draft. The default build excludes them from the website and offline cache. In a public repository anyone can still read the files on GitHub.
+- **Publishing** copies referenced draft images into `assets/` and updates their image links in the same commit as the article. The original draft images remain available to other drafts. An unavailable source image or a conflicting destination blocks publication.
+- **Public images** in `assets/` are included in the next deployment even if only a draft links to them. This includes uploads saved with an already published article. Existing images and links stay in place. External URLs remain under the control of their hosts.
 
 The editor keeps articles as Markdown files. Opening an article alone does not change it. After editing, Markdown spacing and table formatting may be normalized while preserving the content.
 
+### Check a deployment
+
+A successful write gives you a GitHub commit link. Changes confined to drafts do not update public pages. For a public article or settings change, use **Check deployment** or **Open Actions**. Checking the result does not submit the change again.
+
+Studio shows **Live on the production site** when the primary site serves the matching build identifier. Markazor derives it from the repository, branch and commit of a GitHub push and writes it to `/_markazor/revision.txt`. Studio reads this file directly from the production origin, bypassing the offline cache.
+
+For the standard Azure Static Web Apps workflow, Studio can also report a pending or failed run for the exact branch and commit. This check uses the GitHub App's optional [**Actions** read permission](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository). If the workflow is custom, run data is inaccessible or the production version cannot be confirmed, Studio shows **Deployment status unknown**. Open Actions and check which commit the deployment used. Open Studio on the primary site to verify the live version.
+
 ## 5. Content Layout
 
-Generated sites use this root layout after content is written or settings are saved:
+The default site uses these folders once you save content or settings.
 
 ```text
 posts/
   your-post.md
 drafts/
   your-draft.md
+  assets/
+    draft-image.png
 assets/
   uploaded-image.png
 public/
@@ -147,17 +183,11 @@ public/
     site.js
 ```
 
-Public content:
-
-- `posts/**`
-
-Unpublished drafts:
-
-- `drafts/**`
+The default build publishes articles from `posts/**`. It excludes all of `drafts/**`, including staged images.
 
 Repository assets under `assets/**` are published to `/assets/**`. Public Markdown is staged internally under `/_markazor/content/**`, so reader routes like `/posts/{slug}` do not collide with raw Markdown files. The build also renders complete HTML for public pages, including the article body, title, contents links, and metadata. Taxonomy and pagination use path-based routes such as `/tags/design` and `/posts/page/2`.
 
-Set the article title in **Document details** and start body sections with `##`. The editor's article typography follows the reading theme; published articles use the site's safe Markdown renderer. Diagram and math fences remain code blocks. The current UI and date formatting are English; there is no site-language setting.
+Set the article title in **Document details** and start body sections with `##`. The editor follows the reading theme. Published articles use the site's safe Markdown renderer. Diagram and math fences remain code blocks. The UI and dates currently use English.
 
 `public/**` is the user-owned web root overlay. Use `public/styles/site.css` and `public/scripts/site.js` for ordinary customization without replacing the shell. A replacement `index.html` must retain `#app` and the resources needed by the application. The builder derives public pages and the Studio/Setup shell from it, adds the reader enhancement module, and preserves deployment headers and route rules while applying the static route contract. Public assets cannot occupy a generated page's `index.html` path.
 
@@ -169,9 +199,7 @@ These `public/**` paths are reserved and rejected:
 - `public/assets/**`
 - `public/service-worker-assets.js`
 
-Generated Markazor sites keep the Web project under `src/{SiteName}.Web`; the build derives the repository root from that layout and uses fixed root folders: `posts/`, `drafts/`, `assets/`, and `public/`.
-
-Drafts are not copied into publish output and do not appear in service worker assets.
+Keep the Web project under `src/{SiteName}.Web` so the build can locate the repository root.
 
 ## 6. PWA Updates
 
@@ -183,12 +211,12 @@ Reload deliberately stays manual so editing sessions are not interrupted.
 
 In your site's `Directory.Packages.props`, update **`Markazor`, `Markazor.Api`, and `Markazor.Themes` together** to the same release. The packages bring in `Markazor.Core` automatically. Installing a new version of `Markazor.Templates` only affects sites you create later.
 
-Check the two Blazor packages against the [site template](https://github.com/cloris-chan/Markazor.Template/tags) for the target release. Keep them on the same patch. For example, when upgrading the default 0.3.0 site to 0.3.1, edit these five entries in the existing `ItemGroup`. Keep any newer compatible Blazor patch you already use.
+Check the Blazor packages against the [site template](https://github.com/cloris-chan/Markazor.Template/tags) for the target release. Keep them on the same patch. To upgrade a default 0.3.1 site to 0.4.0, update these five entries in the existing `ItemGroup`. Keep any newer compatible Blazor patch you already use.
 
 ```xml
-<PackageVersion Include="Markazor" Version="0.3.1" />
-<PackageVersion Include="Markazor.Api" Version="0.3.1" />
-<PackageVersion Include="Markazor.Themes" Version="0.3.1" />
+<PackageVersion Include="Markazor" Version="0.4.0" />
+<PackageVersion Include="Markazor.Api" Version="0.4.0" />
+<PackageVersion Include="Markazor.Themes" Version="0.4.0" />
 <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
 <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" />
 ```
@@ -208,6 +236,8 @@ For an existing GitHub App, set its Callback URL to `/studio/setup/github-callba
 
 For template structure changes, compare the target version of `cloris-chan/Markazor.Template` with your site repository and merge the relevant changes manually. Keep your existing `posts/`, `drafts/`, `assets/`, and `public/` files.
 
+Existing `assets/` files remain public. There is no automatic move or deletion. Sites with custom build steps should exclude all of `drafts/` from uploads. If you customized the service worker, bypass the cache for `/_markazor/revision.txt`. A custom workflow can supply the standard [GitHub push variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables) to the web build so Studio can verify the deployed version.
+
 Stable template releases update the template repository's `main` branch. Prerelease templates update the separate `preview` branch, which is rooted at the repository's initial commit and does not inherit a previous stable skeleton. The `main` branch therefore remains on the latest stable skeleton, and template repository tags align with their package versions.
 
 The versionless NuGet commands in this guide resolve stable packages. To test a prerelease in a new site, run `dotnet new install Markazor.Templates@<version>` with the exact prerelease version.
@@ -226,6 +256,8 @@ The versionless NuGet commands in this guide resolve stable packages. To test a 
 | Repository access fails | Check owner/name in Settings and install the app on that repository in step 3. |
 | Write permission fails | Set the app's Contents permission to Read and write, approve any updated installation permissions, then authorize with an account that can write to the repository. Branch protection may also require changes through a pull request. |
 | Branch access fails | Use an existing branch and the same branch Azure deploys. |
-| Public site still shows old content | Check the latest Azure workflow in GitHub Actions. Studio sees GitHub changes immediately; readers see the last successful deployment. |
+| Public site still shows old content | Open the commit link and check its Azure workflow in Actions. Use **Check deployment** from the primary site. If the site is live but the open page is stale, accept the PWA update. |
+| A new title is missing in Write | Choose **Refresh**. A warning means the list or an article title could not be verified. Check GitHub before resubmitting a write. |
+| A local draft is missing | Verify the browser profile, site origin, GitHub account, repository and branch. A cleared browser store cannot be recovered from GitHub unless you saved a copy there. |
 
 If the browser cannot remember the Client ID, paste it into Settings once more before saving. Your saved public settings will supply it after deployment.
