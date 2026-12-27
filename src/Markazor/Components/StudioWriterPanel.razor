@@ -288,6 +288,10 @@
                     {
                         <p class="markazor-muted markazor-draft-note">New images stay off the site until you publish. Files in a public repository remain visible on GitHub. Existing assets/ images stay public.</p>
                     }
+                    else
+                    {
+                        <p class="markazor-muted markazor-draft-note">New images saved with this article go to assets/ and become public on the next deployment.</p>
+                    }
                     @if (missingImages.Count > 0)
                     {
                         <p class="markazor-warning" role="alert">Missing local images. Insert them again or remove these references before saving: @string.Join(", ", missingImages)</p>

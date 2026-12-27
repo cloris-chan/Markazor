@@ -127,6 +127,31 @@ test('draft promotion only discovers actual image destinations, once per URL', (
   assert.equal(rewriteImageUrls(input, { [draft]: published }), expected.join('\n\n'));
 });
 
+test('promotion uses the active definition and leaves shared ordinary links alone', () => {
+  const local = '../drafts/assets/picture.png';
+  const publicUrl = '../assets/picture.png';
+  const definitions = '[photo]: ' + local + ' "Caption"\n[PHOTO]: ../drafts/assets/unused.png';
+  const shared = '![Alt][PHOTO] and [original][photo]\n\n' + definitions;
+  const mapping = { [local]: publicUrl, '../drafts/assets/unused.png': '../assets/unused.png' };
+  assert.deepEqual(getImageUrls(shared), [local]);
+  assert.equal(rewriteImageUrls(shared, mapping),
+    '![Alt](' + publicUrl + ' "Caption") and [original][photo]\n\n' + definitions);
+  const standalone = '![Alt][photo]\n\n' + definitions;
+  assert.equal(rewriteImageUrls(standalone, mapping), standalone.replace(local, publicUrl));
+});
+
+test('HTML promotion ignores examples and quoted attribute text while preserving the real src', () => {
+  const source = [
+    'Inline <code><img src="ignored.png"></code> and an example.',
+    '<script>const html = \'<img src="ignored.png">\';</script>',
+    '<img alt="use src=ignored.png here" data-src="ignored.png" src="correct.png">',
+    '<img src=correct.png alt="image">',
+  ].join('\n\n');
+  assert.deepEqual(getImageUrls(source), ['correct.png']);
+  assert.equal(rewriteImageUrls(source, { 'ignored.png': 'wrong.png', 'correct.png': 'right.png' }),
+    source.replaceAll('"correct.png"', '"right.png"').replace('src=correct.png', 'src="right.png"'));
+});
+
 for (const engine of browsers) {
   test(`${engine}: static reader updates progress and table hints and keeps text readable`, { timeout: 20000 }, async t => {
     const browser = await engines[engine].launch();

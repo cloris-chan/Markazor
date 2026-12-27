@@ -1544,6 +1544,8 @@ public sealed class MarkazorComponentTests
             new FakeCatalog([ContentEntry(path, "Hello", draft, "draft-sha")]));
 
         Assert.Empty(component.FindAll(".markazor-metadata-toolbar input[type=checkbox]"));
+        Assert.Contains(draft ? "stay off the site until you publish" : "become public on the next deployment",
+            component.Find(".markazor-draft-note").TextContent, StringComparison.Ordinal);
         GetMetadataInput(component, "Tags").Input("CI/CD");
         Assert.Contains("CI/CD", component.Find(".markazor-editor-main .markazor-warning").TextContent, StringComparison.Ordinal);
         Assert.Equal(!draft, WriterButton(component, "Save").HasAttribute("disabled"));
