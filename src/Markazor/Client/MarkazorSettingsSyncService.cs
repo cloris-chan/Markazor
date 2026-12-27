@@ -106,7 +106,8 @@ public sealed class MarkazorSettingsSyncService(
             return current;
         }
 
-        if (siteIcon is null && current.Settings is not null && MarkazorSiteSettingsJson.Serialize(current.Settings) == content)
+        bool settingsMatch = current.Settings is not null && MarkazorSiteSettingsJson.Serialize(current.Settings) == content;
+        if (siteIcon is null && settingsMatch)
         {
             return current with { Message = "Settings already match the repository." };
         }
@@ -133,7 +134,7 @@ public sealed class MarkazorSettingsSyncService(
         }
         else
         {
-            result = await SaveWithSiteIconAsync(repository, head, version, content, siteIcon, cancellationToken).ConfigureAwait(false);
+            result = await SaveWithSiteIconAsync(repository, head, version, content, settingsMatch, siteIcon, cancellationToken).ConfigureAwait(false);
         }
 
         if (result.Kind == MarkazorGitHubClientResultKind.Conflict)
@@ -187,15 +188,22 @@ public sealed class MarkazorSettingsSyncService(
         MarkazorGitHubCommit head,
         MarkazorSettingsVersion version,
         string content,
+        bool settingsMatch,
         MarkazorSettingsAsset siteIcon,
         CancellationToken cancellationToken)
     {
-        MarkazorGitHubClientResult<MarkazorGitHubBlob> settingsBlob = await session.ExecuteGitHubAsync(
-            (client, token, ct) => client.CreateBlobAsync(System.Text.Encoding.UTF8.GetBytes(content), token, ct),
-            repository, cancellationToken).ConfigureAwait(false);
-        if (!settingsBlob.Succeeded || string.IsNullOrWhiteSpace(settingsBlob.Value?.Sha))
+        string? settingsSha = settingsMatch ? version.SettingsSha : null;
+        if (settingsSha is null)
         {
-            return Failed(settingsBlob);
+            MarkazorGitHubClientResult<MarkazorGitHubBlob> settingsBlob = await session.ExecuteGitHubAsync(
+                (client, token, ct) => client.CreateBlobAsync(System.Text.Encoding.UTF8.GetBytes(content), token, ct),
+                repository, cancellationToken).ConfigureAwait(false);
+            if (!settingsBlob.Succeeded || string.IsNullOrWhiteSpace(settingsBlob.Value?.Sha))
+            {
+                return Failed(settingsBlob);
+            }
+
+            settingsSha = settingsBlob.Value.Sha;
         }
 
         MarkazorGitHubClientResult<MarkazorGitHubBlob> iconBlob = await session.ExecuteGitHubAsync(
@@ -206,15 +214,20 @@ public sealed class MarkazorSettingsSyncService(
             return Failed(iconBlob);
         }
 
+        if (settingsSha == version.SettingsSha && iconBlob.Value.Sha == version.IconSha)
+        {
+            return new(true, null, "Settings and site icon already match the repository.", Version: version);
+        }
+
         MarkazorGitHubClientResult<MarkazorGitHubCommitChanges> write = await session.CommitChangesAsync(
             head,
-            [MarkazorGitHubTreeFileChange.UpsertBlob(SettingsPath, settingsBlob.Value.Sha),
+            [MarkazorGitHubTreeFileChange.UpsertBlob(SettingsPath, settingsSha),
              MarkazorGitHubTreeFileChange.UpsertBlob(MarkazorRepositoryPaths.SiteIconPath, iconBlob.Value.Sha)],
             "Configure Markazor settings", repository, cancellationToken).ConfigureAwait(false);
         return write.Succeeded && write.Value is not null
             ? new(true, write.Value.CommitSha, null, Version: version with
             {
-                SettingsSha = settingsBlob.Value.Sha,
+                SettingsSha = settingsSha,
                 IconSha = iconBlob.Value.Sha,
             })
             : Failed(write);

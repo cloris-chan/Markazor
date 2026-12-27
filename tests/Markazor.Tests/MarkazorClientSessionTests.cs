@@ -274,6 +274,43 @@ public sealed class MarkazorClientSessionTests
         Assert.Equal(string.Empty, handler.LastSettingsWriteBody);
     }
 
+    [Theory]
+    [InlineData("icon-blob", false)]
+    [InlineData("old-icon", true)]
+    public async Task SettingsSyncReusesMatchingSettingsAndSkipsIdenticalIconCommits(string iconSha, bool changed)
+    {
+        MarkazorSiteSettings settings = CreateDraftSettings();
+        using SessionHandler handler = new()
+        {
+            SettingsReadContent = MarkazorSiteSettingsJson.Serialize(settings),
+            IconSha = iconSha,
+        };
+        using HttpClient http = new(handler) { BaseAddress = new Uri("https://markazor.test/") };
+        using MarkazorClientSession session = new(http);
+        MarkazorSettingsSyncService sync = new(session);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        MarkazorSettingsSyncResult loaded = await sync.LoadAsync(Target, ct);
+
+        MarkazorSettingsSyncResult result = await sync.SaveAsync(settings, loaded.Version,
+            new MarkazorSettingsAsset(MarkazorRepositoryPaths.SiteIconPath, "image/png", CreateTinyPngBytes()), ct);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(new MarkazorSettingsVersion(Target, "settings-sha", "icon-blob"), result.Version);
+        Assert.Equal(changed ? "settings-icon-commit" : null, result.CommitSha);
+        Assert.Empty(handler.LastSettingsWriteBody);
+        Assert.Single(handler.GitHubRequestPaths, path => path.EndsWith("/git/blobs", StringComparison.Ordinal));
+        if (changed)
+        {
+            string tree = Assert.Single(handler.GitHubRequestBodies, body => body.Contains("\"path\":\"assets/site-icon.png\"", StringComparison.Ordinal));
+            Assert.Contains("\"sha\":\"settings-sha\"", tree, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Single(handler.GitHubRequestBodies);
+            Assert.DoesNotContain(handler.GitHubRequestPaths, path => path.EndsWith("/git/trees", StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public async Task SettingsSyncUploadsSiteIconToFixedAssetPath()
     {
