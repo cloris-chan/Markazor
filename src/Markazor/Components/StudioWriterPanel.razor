@@ -20,7 +20,7 @@
     IReadOnlyList<MarkazorContentEntry> entries = EditorEntries;
     int draftCount = entries.Count(static entry => entry.IsDraft);
     IReadOnlyList<MarkazorContentEntry> filteredEntries = FilterEntries(entries);
-    string[] visibleDraftSelection = GetVisibleDraftSelection(filteredEntries);
+    MarkazorDraftSelection[] visibleDraftSelection = GetVisibleDraftSelection(filteredEntries);
     bool selectedDraftIsDirty = IsSelectedDraftDirty(visibleDraftSelection);
 }
 
@@ -49,6 +49,10 @@
     @if (!string.IsNullOrWhiteSpace(Catalog.Warning))
     {
         <p class="markazor-alert">@Catalog.Warning</p>
+    }
+    @if (!string.IsNullOrWhiteSpace(selectionWarning))
+    {
+        <p class="markazor-alert" role="alert">@selectionWarning</p>
     }
 
     @if (!string.IsNullOrWhiteSpace(message))
@@ -101,8 +105,8 @@
                             <input aria-label="@($"Select {entry.Title}")"
                                    type="checkbox"
                                    checked="@IsSelected(entry.RelativePath)"
-                                   @onchange="args => ToggleDraftSelection(entry.RelativePath, args)"
-                                   disabled="@IsBusy" />
+                                       @onchange="args => ToggleDraftSelection(entry, args)"
+                                       disabled="@(!CanWrite || string.IsNullOrWhiteSpace(entry.Sha))" />
                         }
                         else if (draftCount > 0)
                         {
@@ -306,7 +310,8 @@
     private bool documentSlugFollowsTitle = true;
     private bool documentPathFollowsSlug = true;
     private string? documentSlugTimestamp;
-    private readonly HashSet<string> selectedDraftPaths = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MarkazorDraftSelection> selectedDrafts = new(StringComparer.Ordinal);
+    private string? selectionWarning;
     private readonly Dictionary<string, PendingEditorAsset> pendingAssets = new(StringComparer.Ordinal);
 
     private enum WriterOperation { None, LoadingArticles, OpeningArticle, CreatingDraft, Saving, Publishing, PublishingSelected, Deleting }
@@ -342,7 +347,8 @@
 
     private bool CanPublish => CanSave && IsDraftPath(documentPath);
 
-    private bool IsSelectedDraftDirty(string[] draftPaths) => Array.IndexOf(draftPaths, documentPath) >= 0 && IsDirty;
+    private bool IsSelectedDraftDirty(MarkazorDraftSelection[] drafts) =>
+        IsDirty && Array.Exists(drafts, draft => string.Equals(draft.Path, documentPath, StringComparison.Ordinal));
 
     private bool IsDirty => HasDocument && (isNewDocument
         || !string.Equals(BodyMarkdown, baseBodyMarkdown, StringComparison.Ordinal)
@@ -513,7 +519,7 @@
             if (result.Kind == MarkazorGitHubClientResultKind.NotFound)
             {
                 Catalog.Remove(entry.RelativePath);
-                selectedDraftPaths.Remove(entry.RelativePath);
+                selectedDrafts.Remove(entry.RelativePath);
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetError("This file no longer exists on GitHub. The content list was refreshed.");
             }
@@ -598,7 +604,7 @@
 
             if (result.Succeeded)
             {
-                selectedDraftPaths.Remove(deletedPath);
+                selectedDrafts.Remove(deletedPath);
                 await ApplyDocumentAsync(new MarkazorEditorDocument(string.Empty, string.Empty, null), isNew: false).ConfigureAwait(false);
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetSuccess("Deleted from GitHub.");
@@ -633,7 +639,7 @@
             if (result.Succeeded && result.Value is not null)
             {
                 MarkReferencedPendingAssetsUploaded();
-                selectedDraftPaths.Remove(draftPath);
+                selectedDrafts.Remove(draftPath);
                 await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetSuccess("Published. Static Web Apps deployment is pending.");
@@ -652,28 +658,31 @@
             return Task.CompletedTask;
         }
 
-        string[] draftPaths = GetVisibleDraftSelection(FilterEntries(EditorEntries));
-        if (draftPaths.Length == 0 || IsSelectedDraftDirty(draftPaths))
+        MarkazorDraftSelection[] drafts = GetVisibleDraftSelection(FilterEntries(EditorEntries));
+        if (drafts.Length == 0 || IsSelectedDraftDirty(drafts))
         {
             return Task.CompletedTask;
         }
 
-        Array.Sort(draftPaths, StringComparer.Ordinal);
+        Array.Sort(drafts, static (left, right) => string.CompareOrdinal(left.Path, right.Path));
         return RunOperationAsync(WriterOperation.PublishingSelected, async () =>
         {
             await FlushEditorAsync().ConfigureAwait(false);
-            if (IsSelectedDraftDirty(draftPaths))
+            if (IsSelectedDraftDirty(drafts))
             {
                 return;
             }
 
-            int currentDraftIndex = Array.IndexOf(draftPaths, documentPath);
-            MarkazorBatchPublishResult result = await Editor.PublishDraftsAsync(
-                draftPaths).ConfigureAwait(false);
+            int currentDraftIndex = Array.FindIndex(drafts, draft => string.Equals(draft.Path, documentPath, StringComparison.Ordinal));
+            MarkazorBatchPublishResult result = await Editor.PublishDraftsAsync(drafts).ConfigureAwait(false);
 
             if (result.Succeeded)
             {
-                selectedDraftPaths.ExceptWith(draftPaths);
+                foreach (MarkazorDraftSelection draft in drafts)
+                {
+                    selectedDrafts.Remove(draft.Path);
+                }
+
                 if (currentDraftIndex >= 0 && currentDraftIndex < result.PublishedDocuments.Count)
                 {
                     await ApplyDocumentAsync(result.PublishedDocuments[currentDraftIndex], isNew: false).ConfigureAwait(false);
@@ -688,6 +697,12 @@
             }
             else
             {
+                if (result.Kind == MarkazorGitHubClientResultKind.Conflict)
+                {
+                    selectedDrafts.Clear();
+                    await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                }
+
                 SetError(result.Message ?? "Unable to publish the selected drafts.");
             }
         });
@@ -1030,10 +1045,20 @@
 
     private void PruneDraftSelection()
     {
-        selectedDraftPaths.RemoveWhere(path => !Catalog.Entries.Any(entry =>
-            entry.ExistsOnGitHub
-            && entry.IsDraft
-            && string.Equals(entry.RelativePath, path, StringComparison.Ordinal)));
+        if (selectedDrafts.Count == 0)
+        {
+            return;
+        }
+
+        string[] changed = [.. selectedDrafts.Values.Where(draft =>
+            draft.Repository != status?.Repository || !Catalog.Entries.Any(entry =>
+                entry.ExistsOnGitHub && entry.IsDraft && entry.RelativePath == draft.Path && entry.Sha == draft.Sha))
+            .Select(static draft => draft.Path)];
+        if (changed.Length > 0)
+        {
+            selectedDrafts.Clear();
+            selectionWarning = $"Selection cleared. Review the changed or missing drafts before selecting again: {string.Join(", ", changed)}.";
+        }
     }
 
     private void OpenSetup()
@@ -1108,24 +1133,25 @@
 
     private bool IsSelected(string path)
     {
-        return selectedDraftPaths.Contains(path);
+        return selectedDrafts.ContainsKey(path);
     }
 
-    private string[] GetVisibleDraftSelection(IReadOnlyList<MarkazorContentEntry> visibleEntries) =>
-        selectedDraftPaths.Count == 0
+    private MarkazorDraftSelection[] GetVisibleDraftSelection(IReadOnlyList<MarkazorContentEntry> visibleEntries) =>
+        selectedDrafts.Count == 0
             ? []
             : [.. visibleEntries.Where(entry => entry.IsDraft && IsSelected(entry.RelativePath))
-                .Select(static entry => entry.RelativePath)];
+                .Select(entry => selectedDrafts[entry.RelativePath])];
 
-    private void ToggleDraftSelection(string path, ChangeEventArgs args)
+    private void ToggleDraftSelection(MarkazorContentEntry entry, ChangeEventArgs args)
     {
-        if (args.Value is true)
+        selectionWarning = null;
+        if (args.Value is true && status is not null && !string.IsNullOrWhiteSpace(entry.Sha))
         {
-            _ = selectedDraftPaths.Add(path);
+            selectedDrafts[entry.RelativePath] = new(status.Repository, entry.RelativePath, entry.Sha);
         }
         else
         {
-            _ = selectedDraftPaths.Remove(path);
+            selectedDrafts.Remove(entry.RelativePath);
         }
     }
 

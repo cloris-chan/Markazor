@@ -10,5 +10,5 @@ public interface IMarkazorEditorService
 
     Task<MarkazorEditorOperationResult<MarkazorEditorDocument>> PublishDraftAsync(string draftPath, string markdown, string? draftSha, IReadOnlyList<MarkazorEditorAsset>? assets = null, CancellationToken cancellationToken = default);
 
-    Task<MarkazorBatchPublishResult> PublishDraftsAsync(IReadOnlyList<string> draftPaths, CancellationToken cancellationToken = default);
+    Task<MarkazorBatchPublishResult> PublishDraftsAsync(IReadOnlyList<MarkazorDraftSelection> drafts, CancellationToken cancellationToken = default);
 }

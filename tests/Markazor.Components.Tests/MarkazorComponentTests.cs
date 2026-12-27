@@ -1249,9 +1249,20 @@ public sealed class MarkazorComponentTests
         catalog.EnqueueRefresh([alphaDraft, existingPost, ContentEntry("posts/beta.md", "Beta", isDraft: false, sha: "p2")]);
         component.Find(".markazor-publish-selected").Click();
 
-        Assert.Equal("drafts/beta.md", Assert.Single(editor.LastBatchPublishedPaths));
+        MarkazorDraftSelection published = Assert.Single(editor.LastBatchPublishedDrafts);
+        Assert.Equal("drafts/beta.md", published.Path);
+        Assert.Equal("d2", published.Sha);
+        Assert.Equal(session.SetupStatus!.Repository, published.Repository);
         component.Find(".markazor-content-search").Input(string.Empty);
         Assert.True(component.Find("input[aria-label='Select Alpha Draft']").HasAttribute("checked"));
+        Assert.Equal("Unsaved alpha", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+
+        catalog.EnqueueRefresh([alphaDraft with { Sha = "edited-in-another-tab" }, existingPost]);
+        component.FindAll("button").Single(button => button.TextContent.Trim() == "Refresh").Click();
+
+        component.WaitForAssertion(() => Assert.Empty(component.FindAll(".markazor-publish-selected")));
+        Assert.Contains("Selection cleared", component.Markup, StringComparison.Ordinal);
+        Assert.False(component.Find("input[aria-label='Select Alpha Draft']").HasAttribute("checked"));
         Assert.Equal("Unsaved alpha", component.Find(".markazor-editor-textarea").GetAttribute("value"));
     }
 
@@ -1601,7 +1612,7 @@ public sealed class MarkazorComponentTests
         public IReadOnlyList<MarkazorEditorAsset>? LastPublishedAssets { get; private set; }
         public int PublishCount { get; private set; }
 
-        public IReadOnlyList<string> LastBatchPublishedPaths { get; private set; } = [];
+        public IReadOnlyList<MarkazorDraftSelection> LastBatchPublishedDrafts { get; private set; } = [];
 
         public Task<MarkazorEditorOperationResult<MarkazorEditorDocument>> LoadAsync(
             string path,
@@ -1684,10 +1695,10 @@ public sealed class MarkazorComponentTests
         }
 
         public Task<MarkazorBatchPublishResult> PublishDraftsAsync(
-            IReadOnlyList<string> draftPaths,
+            IReadOnlyList<MarkazorDraftSelection> drafts,
             CancellationToken cancellationToken = default)
         {
-            LastBatchPublishedPaths = draftPaths;
+            LastBatchPublishedDrafts = drafts;
             return Task.FromResult(BatchPublishResult ?? throw new NotSupportedException());
         }
     }

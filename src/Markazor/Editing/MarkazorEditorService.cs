@@ -234,11 +234,12 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
         return new MarkazorEditorOperationResult<MarkazorEditorDocument>(true, document, null);
     }
 
-    public async Task<MarkazorBatchPublishResult> PublishDraftsAsync(IReadOnlyList<string> draftPaths, CancellationToken cancellationToken = default)
+    public async Task<MarkazorBatchPublishResult> PublishDraftsAsync(
+        IReadOnlyList<MarkazorDraftSelection> drafts, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(draftPaths);
+        ArgumentNullException.ThrowIfNull(drafts);
 
-        if (draftPaths.Count == 0)
+        if (drafts.Count == 0)
         {
             return FailedBatch("Select at least one draft to publish.");
         }
@@ -248,19 +249,44 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
             return FailedBatch("GitHub authorization is required.", MarkazorGitHubClientResultKind.Unauthorized);
         }
 
-        string[] normalizedDraftPaths;
-        try
+        MarkazorRepositoryStatus target = session.SetupStatus!.Repository;
+        MarkazorRepositorySettings repository = new() { Owner = target.Owner, Name = target.Name, DefaultBranch = target.DefaultBranch };
+        HashSet<string> paths = new(StringComparer.Ordinal);
+        List<MarkazorDraftSelection> selection = new(drafts.Count);
+        foreach (MarkazorDraftSelection draft in drafts)
         {
-            normalizedDraftPaths = [.. draftPaths.Select(ContentPathPolicy.NormalizeGitHubPath).Distinct(StringComparer.Ordinal),];
-        }
-        catch (ArgumentException ex)
-        {
-            return FailedBatch(ex.Message);
+            if (draft.Repository != target || string.IsNullOrWhiteSpace(draft.Sha))
+            {
+                return FailedBatch($"Review and select {draft.Path} again. Its repository or version could not be confirmed.",
+                    MarkazorGitHubClientResultKind.Conflict);
+            }
+
+            string path;
+            try
+            {
+                path = ContentPathPolicy.NormalizeGitHubPath(draft.Path);
+            }
+            catch (ArgumentException ex)
+            {
+                return FailedBatch(ex.Message);
+            }
+
+            if (!IsFlatDraftMarkdownPath(path, MarkazorRepositoryPaths.DraftsRoot))
+            {
+                return FailedBatch($"Only flat Markdown files under {MarkazorRepositoryPaths.DraftsRoot} can be published.");
+            }
+
+            if (!paths.Add(path))
+            {
+                return FailedBatch($"Draft {path} was selected more than once.");
+            }
+
+            selection.Add(draft with { Path = path });
         }
 
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            MarkazorBatchPublishResult result = await PublishDraftsAttemptAsync(normalizedDraftPaths, attempt, cancellationToken).ConfigureAwait(false);
+            MarkazorBatchPublishResult result = await PublishDraftsAttemptAsync(selection, repository, attempt, cancellationToken).ConfigureAwait(false);
 
             if (result.Succeeded || !result.Retryable || attempt == 2)
             {
@@ -346,27 +372,18 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
         return new MarkazorEditorOperationResult<MarkazorEditorDocument>(true, document, null);
     }
 
-    private async Task<MarkazorBatchPublishResult> PublishDraftsAttemptAsync(string[] draftPaths, int attempt, CancellationToken cancellationToken)
+    private async Task<MarkazorBatchPublishResult> PublishDraftsAttemptAsync(
+        List<MarkazorDraftSelection> drafts, MarkazorRepositorySettings repository, int attempt, CancellationToken cancellationToken)
     {
-        string draftRoot = MarkazorRepositoryPaths.DraftsRoot;
-        string postRoot = MarkazorRepositoryPaths.PostsRoot;
-        Dictionary<string, string> destinations = new(StringComparer.Ordinal);
-
-        foreach (string draftPath in draftPaths)
-        {
-            if (!IsFlatDraftMarkdownPath(draftPath, draftRoot))
-            {
-                return FailedBatch($"Only flat Markdown files under {draftRoot} can be published.", attemptCount: attempt);
-            }
-        }
-
-        MarkazorGitHubClientResult<MarkazorGitHubCommit> baseCommit = await session.ReadBranchAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        MarkazorGitHubClientResult<MarkazorGitHubCommit> baseCommit = await session.ReadBranchAsync(repository, cancellationToken).ConfigureAwait(false);
         if (!baseCommit.Succeeded || baseCommit.Value is null)
         {
             return FailedBatch(baseCommit, attempt);
         }
 
-        MarkazorGitHubClientResult<MarkazorGitHubTree> baseTree = await session.ExecuteGitHubAsync((client, token, tokenCancellation) => client.GetTreeAsync(baseCommit.Value.TreeSha, token, recursive: true, cancellationToken: tokenCancellation), cancellationToken: cancellationToken).ConfigureAwait(false);
+        MarkazorGitHubClientResult<MarkazorGitHubTree> baseTree = await session.ExecuteGitHubAsync(
+            (client, token, ct) => client.GetTreeAsync(baseCommit.Value.TreeSha, token, recursive: true, cancellationToken: ct),
+            repository, cancellationToken).ConfigureAwait(false);
 
         if (!baseTree.Succeeded || baseTree.Value is null)
         {
@@ -379,43 +396,58 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
         }
 
         Dictionary<string, MarkazorGitHubTreeEntry> treeEntries = baseTree.Value.Entries.ToDictionary(static entry => entry.Path, StringComparer.Ordinal);
-        List<MarkazorGitHubTreeFileChange> changes = new(draftPaths.Length * 2);
-        List<MarkazorEditorDocument> publishedDocuments = new(draftPaths.Length);
-
-        foreach (string draftPath in draftPaths)
+        List<string> conflicts = [];
+        List<string> destinations = new(drafts.Count);
+        foreach (MarkazorDraftSelection draft in drafts)
         {
-            if (!treeEntries.TryGetValue(draftPath, out MarkazorGitHubTreeEntry? draftEntry)
-                || !string.Equals(draftEntry.Type, "blob", StringComparison.Ordinal))
+            if (!treeEntries.TryGetValue(draft.Path, out MarkazorGitHubTreeEntry? entry)
+                || entry.Type != "blob" || entry.Sha != draft.Sha)
             {
-                return FailedBatch($"Draft {draftPath} was not found on the branch.", attemptCount: attempt);
+                conflicts.Add($"{draft.Path} changed or was removed");
             }
 
-            MarkazorGitHubClientResult<MarkazorGitHubBlob> blob = await session.ExecuteGitHubAsync((client, token, tokenCancellation) => client.ReadBlobAsync(draftEntry.Sha, token, tokenCancellation), cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (!MarkdownContent.TryCreatePublishedPathFromDraft(draft.Path, MarkazorRepositoryPaths.DraftsRoot,
+                MarkazorRepositoryPaths.PostsRoot, out string? publishedPath) || publishedPath is null)
+            {
+                return FailedBatch($"Draft {draft.Path} cannot be mapped to a published content path.", attemptCount: attempt);
+            }
 
+            if (treeEntries.ContainsKey(publishedPath))
+            {
+                conflicts.Add($"Publish destination {publishedPath} already exists");
+            }
+
+            destinations.Add(publishedPath);
+        }
+
+        if (conflicts.Count != 0)
+        {
+            return FailedBatch($"{string.Join(". ", conflicts)}. Review the files and select the drafts again.",
+                MarkazorGitHubClientResultKind.Conflict, attempt);
+        }
+
+        List<MarkazorGitHubTreeFileChange> changes = new(drafts.Count * 2);
+        List<MarkazorEditorDocument> publishedDocuments = new(drafts.Count);
+        for (int index = 0; index < drafts.Count; index++)
+        {
+            MarkazorDraftSelection draft = drafts[index];
+            MarkazorGitHubClientResult<MarkazorGitHubBlob> blob = await session.ExecuteGitHubAsync(
+                (client, token, ct) => client.ReadBlobAsync(draft.Sha, token, ct), repository, cancellationToken).ConfigureAwait(false);
             if (!blob.Succeeded || blob.Value is null)
             {
                 return FailedBatch(blob, attempt);
             }
 
-            if (!MarkdownContent.TryCreatePublishedPathFromDraft(draftPath, draftRoot, postRoot, out string? publishedPath) || string.IsNullOrWhiteSpace(publishedPath))
-            {
-                return FailedBatch($"Draft {draftPath} cannot be mapped to a published content path.", attemptCount: attempt);
-            }
-
-            if (treeEntries.ContainsKey(publishedPath) || destinations.Values.Contains(publishedPath, StringComparer.Ordinal))
-            {
-                return FailedBatch($"Publish destination {publishedPath} already exists.", MarkazorGitHubClientResultKind.Conflict, attempt);
-            }
-
-            destinations[draftPath] = publishedPath;
+            string publishedPath = destinations[index];
             string publishedMarkdown = MarkdownContent.MarkAsPublished(blob.Value.ContentText);
             changes.Add(MarkazorGitHubTreeFileChange.Upsert(publishedPath, publishedMarkdown));
-            changes.Add(MarkazorGitHubTreeFileChange.Remove(draftPath));
+            changes.Add(MarkazorGitHubTreeFileChange.Remove(draft.Path));
             publishedDocuments.Add(new MarkazorEditorDocument(publishedPath, publishedMarkdown, null));
         }
 
-        string message = draftPaths.Length == 1 ? $"Publish {destinations[draftPaths[0]]}" : $"Publish {draftPaths.Length} drafts";
-        MarkazorGitHubClientResult<MarkazorGitHubCommitChanges> write = await session.CommitChangesAsync(baseCommit.Value, changes, message, cancellationToken: cancellationToken).ConfigureAwait(false);
+        string message = drafts.Count == 1 ? $"Publish {destinations[0]}" : $"Publish {drafts.Count} drafts";
+        MarkazorGitHubClientResult<MarkazorGitHubCommitChanges> write = await session.CommitChangesAsync(
+            baseCommit.Value, changes, message, repository, cancellationToken).ConfigureAwait(false);
         if (!write.Succeeded || write.Value is null)
         {
             return FailedBatch(write, attempt, retryable: write.Kind == MarkazorGitHubClientResultKind.Conflict);
@@ -431,7 +463,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
             string? publishedSha = createdShas.GetValueOrDefault(document.Path);
             document = document with { Sha = publishedSha };
             publishedDocuments[index] = document;
-            catalog.Remove(draftPaths[index]);
+            catalog.Remove(drafts[index].Path);
             catalog.UpsertDocument(document.Path, document.Markdown, document.Sha);
         }
 
