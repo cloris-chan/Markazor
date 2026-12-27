@@ -15,6 +15,11 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
     private const string GitHubApiVersion = "2026-03-10";
     private static readonly Uri DefaultApiBaseUri = new("https://api.github.com/");
 
+    public Task<MarkazorGitHubClientResult<GitHubUserResponse>> GetAuthenticatedUserAsync(
+        string accessToken, CancellationToken cancellationToken = default) =>
+        SendAsync(CreateRequest(HttpMethod.Get, "user", accessToken),
+            MarkazorCoreJsonSerializerContext.Default.GitHubUserResponse, cancellationToken);
+
     public async Task<MarkazorGitHubClientResult<MarkazorGitHubRepository>> GetRepositoryAsync(
         string accessToken,
         CancellationToken cancellationToken = default)

@@ -5,13 +5,17 @@ export function createObjectUrl(key, contentType, bytes) {
 
   const blob = new Blob([bytes], { type: contentType || "application/octet-stream" });
   const objectUrl = URL.createObjectURL(blob);
-  objectUrls.set(key, objectUrl);
+  objectUrls.set(key, { objectUrl, bytes });
 
   return objectUrl;
 }
 
+export function getImageBytes(key) {
+  return objectUrls.get(key)?.bytes;
+}
+
 export function revokeObjectUrl(key) {
-  const objectUrl = objectUrls.get(key);
+  const objectUrl = objectUrls.get(key)?.objectUrl;
   if (!objectUrl) {
     return;
   }
@@ -21,7 +25,7 @@ export function revokeObjectUrl(key) {
 }
 
 export function revokeAllObjectUrls() {
-  for (const objectUrl of objectUrls.values()) {
+  for (const { objectUrl } of objectUrls.values()) {
     URL.revokeObjectURL(objectUrl);
   }
 

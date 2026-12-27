@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build:editor": "node assets/build-editor.mjs",
-    "test:editor": "node --test ../../tests/markdown-editor.test.mjs"
+    "test:editor": "node --test ../../tests/markdown-editor.test.mjs ../../tests/draft-recovery.test.mjs"
   },
   "dependencies": {
     "@muyajs/core": "0.2.0",

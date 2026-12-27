@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 
 namespace Markazor.Core.GitHub;
 
+public sealed record GitHubUserResponse(long Id);
+
 public sealed class GitHubRepositoryResponse
 {
     public string Name { get; init; } = string.Empty;

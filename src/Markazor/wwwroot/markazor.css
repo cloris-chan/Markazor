@@ -1022,6 +1022,27 @@
   overflow: hidden;
 }
 
+.markazor-recovery-row {
+  align-items: center;
+  border-top: 1px solid var(--mk-line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  padding-top: 0.75rem;
+}
+
+.markazor-recovery-row p,
+.markazor-draft-note {
+  font-size: 0.86rem;
+  margin: 0;
+}
+
+.markazor-local-save {
+  grid-column: 1 / -1;
+}
+
 .markazor-conflict {
   border-top: 1px solid var(--mk-line);
   display: grid;

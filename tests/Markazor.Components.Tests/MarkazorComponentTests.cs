@@ -940,6 +940,201 @@ public sealed class MarkazorComponentTests
     private static AngleSharp.Dom.IElement WriterButton(IRenderedComponent<StudioWriterPanel> component, string label) =>
         component.FindAll("button").Single(button => button.TextContent.Trim() == label);
 
+    private static readonly string[] RecoveryExtraMetadata = ["custom: retained"];
+    private static readonly string[] RecoveryPendingImages = ["drafts/assets/one.png"];
+    private const string RecoveryModule = "./_content/Markazor/markazor-draft-recovery.js";
+    private const string RecoveryList = """
+        [{"id":"tab-a","revision":7,"path":"drafts/hello.md","title":"From this browser","savedAtUtc":"2026-06-05T12:23:45Z","missingImages":0}]
+        """;
+
+    private static string RecoveryJson(string? sha, bool withImage = false) => JsonSerializer.Serialize(new
+    {
+        path = "drafts/hello.md",
+        sha,
+        isNew = sha is null,
+        body = withImage ? "Local text ![A](../drafts/assets/one.png)" : "Local text",
+        title = "Recovered title",
+        slug = "restored",
+        tags = "one, two",
+        category = "Notes",
+        summary = "Unsubmitted description",
+        publishedAt = "2026-06-01T00:00:00Z",
+        additionalFrontMatterLines = RecoveryExtraMetadata,
+        pendingImages = withImage ? RecoveryPendingImages : Array.Empty<string>(),
+    });
+
+    [Fact]
+    public void ChangingGitHubAccountSeparatesLocalCopiesAndBlocksWritesFromTheOldEditor()
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", call => Equals(call.Arguments[0], "12\nowner\nrepo\nmain")).SetResult(RecoveryList);
+        storage.Setup<string>("listDrafts", call => Equals(call.Arguments[0], "34\nowner\nrepo\nmain")).SetResult("[]");
+        FakeSession session = new() { GitHubAccountId = 12 };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, new FakeEditor(), session: session);
+        Assert.Single(component.FindAll(".markazor-recovery-row"));
+
+        session.GitHubAccountId = 34;
+        WriterButton(component, "Refresh").Click();
+        Assert.Empty(component.FindAll(".markazor-recovery-row"));
+        Assert.True(WriterButton(component, "Save").HasAttribute("disabled"));
+        Assert.True(WriterButton(component, "Delete").HasAttribute("disabled"));
+        Assert.Contains("another account", component.Markup, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RestoreAndDiscardRejectOutdatedBrowserCopies(bool restore)
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult(RecoveryList);
+        storage.Setup<string?>("readDraft", _ => true).SetResult(null);
+        storage.Setup<bool>("removeDraft", _ => true).SetResult(false);
+        context.JSInterop.Setup<bool>("confirm", _ => true).SetResult(true);
+        FakeEditor editor = new();
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor, session: new() { GitHubAccountId = 123 });
+
+        WriterButton(component, restore ? "Restore" : "Discard copy").Click();
+        Assert.Contains("changed in another tab", component.Markup, StringComparison.Ordinal);
+        Assert.Equal("Draft body", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+        Assert.Null(editor.LastSavedPath);
+        Assert.Equal(2, storage.Invocations["listDrafts"].Count);
+    }
+
+    [Fact]
+    public async Task AutosaveTracksNewDraftWhilePathAndTitleChangeAndCleansOnlyTheSavedVersion()
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult("[]");
+        storage.Setup<string>("saveDraft", _ => true).SetResult("saved");
+        storage.Setup<bool>("removeDraft", _ => true).SetResult(true);
+        FakeEditor editor = new() { SaveSucceeds = true };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor, session: new() { GitHubAccountId = 123 });
+
+        await WriterButton(component, "New Draft").ClickAsync(new());
+        component.WaitForAssertion(() => Assert.Single(component.FindAll(".markazor-local-save")), TimeSpan.FromSeconds(3));
+        var initial = Assert.Single(storage.Invocations["saveDraft"]);
+        await GetMetadataInput(component, "Title").InputAsync(new() { Value = "New title" });
+        await GetMetadataInput(component, "Path").InputAsync(new() { Value = "drafts/custom.md" });
+        await GetMetadataInput(component, "Category").InputAsync(new() { Value = "生活" });
+        await component.Find(".markazor-editor-textarea").InputAsync(new() { Value = "Written in the browser" });
+        component.WaitForAssertion(() =>
+        {
+            Assert.Single(component.FindAll(".markazor-local-save"));
+            Assert.Contains("Written in the browser", Assert.IsType<string>(storage.Invocations["saveDraft"][^1].Arguments[3]), StringComparison.Ordinal);
+        }, TimeSpan.FromSeconds(3));
+        var latest = storage.Invocations["saveDraft"][^1];
+        Assert.Equal("123\nowner\nrepo\nmain", latest.Arguments[0]);
+        Assert.Equal(initial.Arguments[1], latest.Arguments[1]);
+        Assert.NotEqual(initial.Arguments[2], latest.Arguments[2]);
+        using JsonDocument json = JsonDocument.Parse(Assert.IsType<string>(latest.Arguments[3]));
+        Assert.Equal("drafts/custom.md", json.RootElement.GetProperty("path").GetString());
+        Assert.Equal("New title", json.RootElement.GetProperty("title").GetString());
+        Assert.Equal("生活", json.RootElement.GetProperty("category").GetString());
+        Assert.Equal("Written in the browser", json.RootElement.GetProperty("body").GetString());
+        Assert.Null(editor.LastSavedPath);
+
+        await WriterButton(component, "Save").ClickAsync(new());
+        Assert.Equal("drafts/custom.md", editor.LastSavedPath);
+        Assert.Equal(latest.Arguments.Take(3), Assert.Single(storage.Invocations["removeDraft"]).Arguments);
+    }
+
+    [Theory]
+    [InlineData("draft-sha", false)]
+    [InlineData("older", true)]
+    public void RestoredExistingDraftComparesTheRemoteRevisionBeforeSaving(string sha, bool changed)
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult(RecoveryList);
+        storage.Setup<string>("readDraft", _ => true).SetResult(RecoveryJson(sha));
+        storage.Setup<bool>("removeDraft", _ => true).SetResult(true);
+        FakeEditor editor = new() { SaveSucceeds = true };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor, session: new() { GitHubAccountId = 123 });
+        Assert.Contains("From this browser", component.Markup, StringComparison.Ordinal);
+        WriterButton(component, "Restore").Click();
+
+        Assert.Null(editor.LastSavedPath);
+        Assert.Equal("Recovered title", GetMetadataInput(component, "Title").GetAttribute("value"));
+        Assert.Equal("Local text", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+        Assert.Contains("Unsaved", component.Find(".markazor-document-state").TextContent, StringComparison.Ordinal);
+        Assert.Equal(changed, WriterButton(component, "Save").HasAttribute("disabled"));
+        if (changed)
+        {
+            Assert.Contains("Draft body", component.Find(".markazor-conflict").TextContent, StringComparison.Ordinal);
+        }
+
+        WriterButton(component, changed ? "Save editor over latest" : "Save").Click();
+        Assert.Equal("draft-sha", editor.LastSavedSha);
+        Assert.Contains("custom: retained", editor.LastSavedMarkdown, StringComparison.Ordinal);
+        Assert.Contains("Local text", editor.LastSavedMarkdown, StringComparison.Ordinal);
+        Assert.Equal(7, Assert.Single(storage.Invocations["removeDraft"]).Arguments[2]);
+    }
+
+    [Fact]
+    public void MissingRecoveredImageRequiresRemovalOrReinsertion()
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult(RecoveryList);
+        storage.Setup<string>("readDraft", _ => true).SetResult(RecoveryJson("draft-sha", withImage: true));
+        storage.Setup<byte[]>("readImage", _ => true).SetResult([]);
+        var markdown = context.JSInterop.SetupModule("./_content/Markazor/markazor-markdown-editor.js");
+        markdown.Setup<string[]>("getImageUrls", call => call.Arguments[0]?.ToString()?.Contains("one.png", StringComparison.Ordinal) == true)
+            .SetResult(["../drafts/assets/one.png"]);
+        markdown.Setup<string[]>("getImageUrls", call => call.Arguments[0]?.ToString() == "Removed").SetResult([]);
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, new FakeEditor(), session: new() { GitHubAccountId = 123 });
+
+        WriterButton(component, "Restore").Click();
+        Assert.Contains("Missing local images", component.Markup, StringComparison.Ordinal);
+        Assert.True(WriterButton(component, "Save").HasAttribute("disabled"));
+        component.Find(".markazor-editor-textarea").Input("Removed");
+        Assert.False(WriterButton(component, "Save").HasAttribute("disabled"));
+    }
+
+    [Fact]
+    public void LocalQuotaFailureNeverReportsSuccessfulAutosave()
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult("[]");
+        storage.Setup<string>("saveDraft", _ => true).SetResult("quota");
+        FakeEditor editor = new();
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor, session: new() { GitHubAccountId = 123 });
+        GetMetadataInput(component, "Title").Input("Local title");
+        component.WaitForAssertion(() => Assert.Contains("storage is full", component.Markup, StringComparison.Ordinal), TimeSpan.FromSeconds(3));
+        Assert.Empty(component.FindAll(".markazor-local-save"));
+        Assert.Null(editor.LastSavedPath);
+        Assert.Equal("Local title", GetMetadataInput(component, "Title").GetAttribute("value"));
+    }
+
+    [Fact]
+    public async Task NewInputDuringPublishRemainsInAnIndependentLocalDraft()
+    {
+        using BunitContext context = new();
+        var storage = context.JSInterop.SetupModule(RecoveryModule);
+        storage.Setup<string>("listDrafts", _ => true).SetResult("[]");
+        storage.Setup<string>("saveDraft", _ => true).SetResult("saved");
+        TaskCompletionSource<MarkazorEditorOperationResult<MarkazorEditorDocument>> response = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeEditor editor = new() { PublishTask = response.Task };
+        IRenderedComponent<StudioWriterPanel> component = RenderWriter(context, editor, session: new() { GitHubAccountId = 123 });
+        var field = component.FindComponent<MarkazorMarkdownEditor>();
+        Task publish = WriterButton(component, "Publish").ClickAsync(new());
+        component.WaitForAssertion(() => Assert.Equal(1, editor.PublishCount));
+        await component.InvokeAsync(() => field.Instance.NotifyEditorChanged("Later edit", field.Instance.DocumentKey));
+        response.SetResult(new(true, new("posts/hello.md", "Published", "post-sha"), null));
+        await publish.ConfigureAwait(true);
+        component.WaitForAssertion(() => Assert.Single(component.FindAll(".markazor-local-save")), TimeSpan.FromSeconds(3));
+        Assert.Equal("Later edit", component.Find(".markazor-editor-textarea").GetAttribute("value"));
+        using JsonDocument json = JsonDocument.Parse(Assert.IsType<string>(storage.Invocations["saveDraft"][^1].Arguments[3]));
+        Assert.True(json.RootElement.GetProperty("isNew").GetBoolean());
+        Assert.Equal("Later edit", json.RootElement.GetProperty("body").GetString());
+        Assert.DoesNotContain(storage.Invocations, invocation => invocation.Identifier == "removeDraft");
+    }
+
     [Fact]
     public void WriterNeverWritesAnOpenDocumentToANewBranchAfterRefresh()
     {
@@ -1195,7 +1390,7 @@ public sealed class MarkazorComponentTests
         Assert.Contains("Saved", component.Find(".markazor-document-state").TextContent, StringComparison.Ordinal);
         GetMetadataInput(component, "Title").Input("Edited title");
         Assert.Contains("Unsaved", component.Find(".markazor-document-state").TextContent, StringComparison.Ordinal);
-        GetMetadataInput(component, "Tags").Change("one, \"reader, writer\", \"quoted \\\"tag\\\"\"");
+        GetMetadataInput(component, "Tags").Input("one, \"reader, writer\", \"quoted \\\"tag\\\"\"");
         component.Find(".markazor-editor-textarea").Input("Edited body with four words");
         Assert.Contains("5 words", component.Find(".markazor-document-state").TextContent, StringComparison.Ordinal);
         component.FindAll("button")
@@ -1270,13 +1465,13 @@ public sealed class MarkazorComponentTests
             new FakeCatalog([ContentEntry(path, "Hello", draft, "draft-sha")]));
 
         Assert.Empty(component.FindAll(".markazor-metadata-toolbar input[type=checkbox]"));
-        GetMetadataInput(component, "Tags").Change("CI/CD");
-        Assert.Contains("CI/CD", component.Find(".markazor-warning").TextContent, StringComparison.Ordinal);
+        GetMetadataInput(component, "Tags").Input("CI/CD");
+        Assert.Contains("CI/CD", component.Find(".markazor-editor-main .markazor-warning").TextContent, StringComparison.Ordinal);
         Assert.Equal(!draft, WriterButton(component, "Save").HasAttribute("disabled"));
         Assert.True(WriterButton(component, "Publish").HasAttribute("disabled"));
         if (!draft)
         {
-            GetMetadataInput(component, "Tags").Change("CI, CD");
+            GetMetadataInput(component, "Tags").Input("CI, CD");
         }
 
         WriterButton(component, "Save").Click();
@@ -1733,6 +1928,8 @@ public sealed class MarkazorComponentTests
     {
         private bool authenticated = isAuthenticated;
 
+        public long? GitHubAccountId { get; set; }
+
         public int GetAccessTokenCount { get; private set; }
 
         public MarkazorGitHubAuthorizationRequest? LastAuthorizationRequest { get; private set; }
@@ -1807,6 +2004,15 @@ public sealed class MarkazorComponentTests
             Func<MarkazorGitHubRepositoryClient, string, CancellationToken, Task<MarkazorGitHubClientResult<T>>> operation,
             MarkazorRepositorySettings? repository = null, CancellationToken cancellationToken = default)
         {
+            if (typeof(T) == typeof(GitHubUserResponse))
+            {
+                return Task.FromResult(GitHubAccountId is { } account
+                    ? new MarkazorGitHubClientResult<T>(MarkazorGitHubClientResultKind.Success,
+                        (T)(object)new GitHubUserResponse(account), System.Net.HttpStatusCode.OK, null)
+                    : new MarkazorGitHubClientResult<T>(MarkazorGitHubClientResultKind.Forbidden,
+                        default, System.Net.HttpStatusCode.Forbidden, "No user"));
+            }
+
             throw new NotSupportedException();
         }
     }

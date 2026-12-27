@@ -181,3 +181,73 @@ test('published site boots built-in routes and edits through trimmed Blazor inte
   assert.deepEqual(errors, []);
   assert.deepEqual(failed, []);
 });
+
+test('published Studio restores an unsaved new draft and its original image after a tab closes', { timeout: 60000 }, async t => {
+  const { browser, origin } = await openPublishedSite(t);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
+  context.setDefaultTimeout(10000);
+  const errors = [];
+  const mutations = [];
+  context.on('request', request => {
+    if (request.method() !== 'GET') mutations.push(request.url());
+  });
+  async function openWriter() {
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(origin + '/studio/write?markazor-preview=1');
+    await page.locator('.is-muya-ready').waitFor({ timeout: 20000 });
+    return page;
+  }
+  const first = await openWriter();
+  await first.locator('#markazor-content-browser summary').first().click();
+  await first.getByRole('button', { name: 'New Draft', exact: true }).click();
+  await first.locator('.markazor-document-details summary').click();
+  await first.locator('.markazor-title-field input').fill('Recovered 中文');
+  await first.locator('.markazor-path-field input').fill('drafts/chosen.md');
+  await first.locator('.markazor-category-field input').fill('日記');
+  await first.locator('.markazor-tags-field input').fill('notes, draft');
+  await first.locator('.markazor-summary-field textarea').fill('Local summary');
+  await first.locator('.markazor-document-details summary').click();
+  await first.locator('.mu-paragraph-content').first().click();
+  await first.keyboard.press('End');
+  await first.keyboard.insertText(' 持續寫作！');
+  await first.waitForFunction(() => document.querySelector('.markazor-markdown-editor-fallback').value.includes('持續寫作！'));
+  const png = await first.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 27;
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  await first.locator('input[type=file]').setInputFiles({ name: 'untitled.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await first.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 27 &&
+    document.querySelector('.markazor-markdown-editor-fallback').value.includes('../drafts/assets/'));
+  await first.locator('.markazor-local-save').waitFor();
+  const body = await first.locator('.markazor-markdown-editor-fallback').inputValue();
+  assert.ok(!body.includes('blob:'));
+  await first.close();
+
+  const second = await openWriter();
+  const copy = second.locator('.markazor-recovery-row');
+  await copy.getByText('Recovered 中文').waitFor();
+  assert.match(await copy.innerText(), /drafts\/chosen.md/);
+  await copy.getByRole('button', { name: 'Restore', exact: true }).click();
+  await second.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 27);
+  assert.equal(await second.locator('.markazor-markdown-editor-fallback').inputValue(), body);
+  assert.equal(await second.locator('.markazor-path-field input').inputValue(), 'drafts/chosen.md');
+  assert.equal(await second.locator('.markazor-title-field input').inputValue(), 'Recovered 中文');
+  assert.equal(await second.locator('.markazor-category-field input').inputValue(), '日記');
+  assert.equal(await second.locator('.markazor-tags-field input').inputValue(), 'notes, draft');
+  assert.equal(await second.locator('.markazor-summary-field textarea').inputValue(), 'Local summary');
+  assert.equal(await second.locator('.markazor-recovery-row').count(), 0);
+  await second.close();
+
+  const third = await openWriter();
+  third.once('dialog', dialog => dialog.accept());
+  await third.getByRole('button', { name: 'Discard copy' }).click();
+  await third.locator('.markazor-recovery-row').waitFor({ state: 'detached' });
+  await third.reload();
+  await third.locator('.is-muya-ready').waitFor();
+  assert.equal(await third.locator('.markazor-recovery-row').count(), 0);
+  assert.deepEqual(mutations, []);
+  assert.deepEqual(errors, []);
+});

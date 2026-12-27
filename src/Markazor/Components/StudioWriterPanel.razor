@@ -53,7 +53,7 @@
     }
     @if (DocumentTargetChanged)
     {
-        <p class="markazor-alert" role="alert">The repository or branch changed. Your current editor still belongs to the previous target. Open an article from the new list to continue there.</p>
+        <p class="markazor-alert" role="alert">The repository or branch changed, or another account is active. Your current editor still belongs to the previous target. Open an article from the new list to continue there.</p>
     }
     @if (!string.IsNullOrWhiteSpace(selectionWarning))
     {
@@ -63,6 +63,34 @@
     @if (!string.IsNullOrWhiteSpace(message))
     {
         <p class="@MessageClass" role="status">@message</p>
+    }
+
+    @if (storageWarning is not null)
+    {
+        <p class="markazor-warning" role="alert">@storageWarning</p>
+    }
+    @if (availableCopies.Length > 0)
+    {
+        <section class="markazor-panel markazor-recovery" aria-label="Browser copies">
+            <h2>Unsaved browser copies</h2>
+            @foreach (MarkazorRecoveryEntry copy in availableCopies)
+            {
+                <div class="markazor-recovery-row" @key="copy.Id">
+                    <div>
+                        <strong>@copy.Title</strong>
+                        <p class="markazor-muted">@copy.Path · @copy.SavedAtUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</p>
+                        @if (copy.MissingImages > 0)
+                        {
+                            <span class="markazor-warning">Some pending images are missing.</span>
+                        }
+                    </div>
+                    <div class="markazor-actions">
+                        <button type="button" @onclick="() => RestoreCopyAsync(copy)" disabled="@IsBusy">Restore</button>
+                        <button type="button" @onclick="() => DiscardCopyAsync(copy)" disabled="@IsBusy">Discard copy</button>
+                    </div>
+                </div>
+            }
+        </section>
     }
 
     <section class="markazor-editor-layout" aria-label="Editor workspace">
@@ -176,6 +204,10 @@
                         <div class="markazor-document-state">
                             <span class="markazor-status-pill @(IsBusy || IsDirty ? "is-waiting" : "is-ready")" role="status">@(OperationText ?? DirtyText)</span>
                             <span>@WordCount words</span>
+                            @if (IsDirty && savedLocally is not null)
+                            {
+                                <span class="markazor-local-save" role="status">@savedLocally</span>
+                            }
                         </div>
                         <div class="markazor-actions markazor-document-actions">
                             <button class="@(IsDirty && CanSave ? "markazor-action-dirty" : null)" type="button" @onclick="SaveAsync" disabled="@(!CanSave)">@(operation == WriterOperation.Saving ? "Saving..." : "Save")</button>
@@ -212,7 +244,7 @@
                         <div class="markazor-metadata-secondary">
                             <label class="markazor-field markazor-date-field">
                                 <span>Published</span>
-                                <input type="datetime-local" @bind="metadata.PublishedAt" @bind:format="yyyy-MM-ddTHH:mm:ss" disabled="@IsBusy" />
+                                <input type="datetime-local" @bind="metadata.PublishedAt" @bind:after="QueueLocalSave" @bind:format="yyyy-MM-ddTHH:mm:ss" disabled="@IsBusy" />
                             </label>
                             <div class="markazor-field">
                                 <span>Status</span>
@@ -220,16 +252,16 @@
                             </div>
                             <label class="markazor-field markazor-category-field">
                                 <span>Category</span>
-                                <input @bind="metadata.Category" disabled="@IsBusy" />
+                                <input @bind="metadata.Category" @bind:event="oninput" @bind:after="QueueLocalSave" disabled="@IsBusy" />
                             </label>
                             <label class="markazor-field markazor-tags-field">
                                 <span>Tags</span>
-                                <input @bind="metadata.Tags" placeholder="dotnet, blazor, writing" disabled="@IsBusy" />
+                                <input @bind="metadata.Tags" @bind:event="oninput" @bind:after="QueueLocalSave" placeholder="dotnet, blazor, writing" disabled="@IsBusy" />
                             </label>
                         </div>
                         <label class="markazor-field markazor-summary-field">
                             <span>Summary</span>
-                            <textarea @bind="metadata.Summary" disabled="@IsBusy"></textarea>
+                            <textarea @bind="metadata.Summary" @bind:event="oninput" @bind:after="QueueLocalSave" disabled="@IsBusy"></textarea>
                         </label>
                     </section>
                 </details>
@@ -251,6 +283,10 @@
                     @if (metadata.IsDraft)
                     {
                         <p class="markazor-muted markazor-draft-note">New images stay off the site until you publish. Files in a public repository remain visible on GitHub. Existing assets/ images stay public.</p>
+                    }
+                    @if (missingImages.Count > 0)
+                    {
+                        <p class="markazor-warning" role="alert">Missing local images. Insert them again or remove these references before saving: @string.Join(", ", missingImages)</p>
                     }
                     @if (imageWarning is not null)
                     {
@@ -376,7 +412,8 @@
 
     private bool IsBusy => operation != WriterOperation.None;
 
-    private bool DocumentTargetChanged => HasDocument && documentRepository is not null && documentRepository != status?.Repository;
+    private bool DocumentTargetChanged => HasDocument && (AccountChanged
+        || documentRepository is not null && documentRepository != status?.Repository);
 
     private bool CanWrite => !isLocalPreview && !IsBusy && Session.IsAuthenticated && diagnostics?.Ready == true && !DocumentTargetChanged;
 
@@ -389,7 +426,7 @@
     private string? PublicationError => PublishedArticleValidator.ValidateFields(
         documentPath, metadata.Slug.Trim(), metadata.Category.Trim(), MarkdownFrontMatter.ParseTags(metadata.Tags));
 
-    private bool HasSavableContent => metadata.HasRequiredValues && !string.IsNullOrWhiteSpace(BodyMarkdown)
+    private bool HasSavableContent => missingImages.Count == 0 && metadata.HasRequiredValues && !string.IsNullOrWhiteSpace(BodyMarkdown)
         && DraftPathError is null && (metadata.IsDraft || PublicationError is null);
 
     private bool CanSaveReviewedVersion => CanWrite && HasSavableContent && conflict is { } remote
@@ -403,7 +440,7 @@
     private bool IsSelectedDraftDirty(MarkazorDraftSelection[] drafts) =>
         IsDirty && Array.Exists(drafts, draft => string.Equals(draft.Path, documentPath, StringComparison.Ordinal));
 
-    private bool IsDirty => HasDocument && (isNewDocument
+    private bool IsDirty => HasDocument && (isNewDocument || recovered
         || !string.Equals(BodyMarkdown, baseBodyMarkdown, StringComparison.Ordinal)
         || !string.Equals(metadata.FrontMatter, baseFrontMatter, StringComparison.Ordinal)
         || ReferencedPendingAssetCount > 0);
@@ -530,6 +567,7 @@
                 ? await DiagnosticsService.RunAsync().ConfigureAwait(false)
                 : null;
 
+            await OpenRecoveryAsync().ConfigureAwait(false);
             if (diagnostics?.Ready == true && !isLocalPreview)
             {
                 await Catalog.RefreshAsync().ConfigureAwait(false);
@@ -607,6 +645,7 @@
                 null),
             isNew: true).ConfigureAwait(false);
 
+        QueueLocalSave();
         SetSuccess("Draft ready.");
         fileBrowserOpen = false;
         ResetNewDraftDefaults();
@@ -621,21 +660,26 @@
     private Task SaveDocumentAsync(string? expectedSha) => RunOperationAsync(WriterOperation.Saving, async () =>
     {
         await FlushEditorAsync().ConfigureAwait(false);
+        if (missingImages.Count > 0)
+        {
+            return;
+        }
+
+        int submittedVersion = editVersion;
         MarkazorEditorOperationResult<MarkazorEditorDocument> result = await Editor.SaveAsync(
             documentPath,
             CurrentMarkdown,
             expectedSha,
             GetReferencedPendingEditorAssets()).ConfigureAwait(false);
 
-        await HandleSaveResultAsync(result).ConfigureAwait(false);
+        await HandleSaveResultAsync(result, submittedVersion).ConfigureAwait(false);
     });
 
-    private async Task HandleSaveResultAsync(MarkazorEditorOperationResult<MarkazorEditorDocument> result)
+    private async Task HandleSaveResultAsync(MarkazorEditorOperationResult<MarkazorEditorDocument> result, int submittedVersion)
     {
         if (result.Succeeded && result.Value is not null)
         {
-            MarkReferencedPendingAssetsUploaded(result.Value.Path);
-            await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
+            await ApplyCommittedDocumentAsync(result.Value, submittedVersion).ConfigureAwait(false);
             await RefreshEditorCatalogAsync().ConfigureAwait(false);
             SetSuccess("Saved to GitHub.");
         }
@@ -657,6 +701,13 @@
     private Task CreateDraftCopyAsync() => RunOperationAsync(WriterOperation.CreatingDraft, async () =>
     {
         await FlushEditorAsync().ConfigureAwait(false);
+        MakeDraftCopy();
+        QueueLocalSave();
+        SetSuccess("Draft copy ready. Check its path, then save it to GitHub.");
+    });
+
+    private void MakeDraftCopy()
+    {
         metadata.IsDraft = true;
         metadata.Slug = CreateDefaultDraftSlug(metadata.Title + " copy", CreateDraftTimestamp(DateTimeOffset.Now));
         documentPath = CreateDraftPath(metadata.Slug);
@@ -666,8 +717,7 @@
         offerDraftCopy = false;
         documentSlugFollowsTitle = false;
         documentPathFollowsSlug = true;
-        SetSuccess("Draft copy ready. Check its path, then save it to GitHub.");
-    });
+    }
 
     private Task DeleteAsync()
     {
@@ -697,12 +747,24 @@
                 return;
             }
 
+            int submittedVersion = editVersion;
             MarkazorEditorOperationResult result = await Editor.DeleteAsync(deletedPath, sha).ConfigureAwait(false);
 
             if (result.Succeeded)
             {
                 selectedDrafts.Remove(deletedPath);
-                await ApplyDocumentAsync(new MarkazorEditorDocument(string.Empty, string.Empty, null), isNew: false).ConfigureAwait(false);
+                if (editVersion == submittedVersion)
+                {
+                    await ApplyDocumentAsync(new MarkazorEditorDocument(string.Empty, string.Empty, null), isNew: false).ConfigureAwait(false);
+                }
+                else
+                {
+                    MakeDraftCopy();
+                    QueueLocalSave();
+                    SetSuccess("Deleted from GitHub. Your newer edits are in a new draft.");
+                    await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                    return;
+                }
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetSuccess("Deleted from GitHub.");
             }
@@ -725,6 +787,12 @@
         return RunOperationAsync(WriterOperation.Publishing, async () =>
         {
             await FlushEditorAsync().ConfigureAwait(false);
+            if (missingImages.Count > 0)
+            {
+                return;
+            }
+
+            int submittedVersion = editVersion;
             string draftPath = documentPath;
             MarkazorEditorOperationResult<MarkazorEditorDocument> result = await Editor.PublishDraftAsync(
                 draftPath,
@@ -734,9 +802,8 @@
 
             if (result.Succeeded && result.Value is not null)
             {
-                MarkReferencedPendingAssetsUploaded(result.Value.Path);
                 selectedDrafts.Remove(draftPath);
-                await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
+                await ApplyCommittedDocumentAsync(result.Value, submittedVersion).ConfigureAwait(false);
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
                 SetSuccess("Published. Static Web Apps deployment is pending.");
             }
@@ -769,6 +836,7 @@
                 return;
             }
 
+            int submittedVersion = editVersion;
             int currentDraftIndex = Array.FindIndex(drafts, draft => string.Equals(draft.Path, documentPath, StringComparison.Ordinal));
             MarkazorBatchPublishResult result = await Editor.PublishDraftsAsync(drafts).ConfigureAwait(false);
 
@@ -782,8 +850,7 @@
                 if (currentDraftIndex >= 0 && currentDraftIndex < result.PublishedDocuments.Count)
                 {
                     MarkazorEditorDocument published = result.PublishedDocuments[currentDraftIndex];
-                    MarkReferencedPendingAssetsUploaded(published.Path);
-                    await ApplyDocumentAsync(published, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
+                    await ApplyCommittedDocumentAsync(published, submittedVersion).ConfigureAwait(false);
                 }
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
 
@@ -831,8 +898,10 @@
     private async Task ApplyDocumentAsync(
         MarkazorEditorDocument document,
         bool isNew,
-        bool clearPendingAssets = true)
+        bool clearPendingAssets = true,
+        bool restoring = false)
     {
+        Task removal = EndLocalDraftAsync();
         if (clearPendingAssets)
         {
             imageWarning = null;
@@ -843,6 +912,7 @@
         documentPath = document.Path;
         sha = document.Sha;
         isNewDocument = isNew;
+        localDraft = recoveryStore is null ? null : new(recoveryStore);
         conflict = null;
         offerDraftCopy = false;
 
@@ -855,6 +925,7 @@
             documentSlugFollowsTitle = true;
             documentPathFollowsSlug = true;
             documentSlugTimestamp = null;
+            await removal.ConfigureAwait(false);
 
             return;
         }
@@ -865,13 +936,19 @@
         baseFrontMatter = metadata.FrontMatter;
         BodyMarkdown = split.Body;
         baseBodyMarkdown = split.Body;
-        documentSlugTimestamp = isNew ? TryGetGeneratedSlugTimestamp(metadata.Slug) : null;
-        documentSlugFollowsTitle = isNew && IsSameSlug(metadata.Slug, CreateDocumentDefaultSlug(metadata.Title));
-        documentPathFollowsSlug = isNew && string.Equals(NormalizePathOrEmpty(documentPath), CreateDraftPath(metadata.Slug), StringComparison.Ordinal);
-        if (clearPendingAssets && metadata.IsDraft && !isLocalPreview)
+        UpdateDraftDefaults();
+        await removal.ConfigureAwait(false);
+        if (!restoring && clearPendingAssets && metadata.IsDraft && !isLocalPreview)
         {
             await LoadDraftPreviewsAsync().ConfigureAwait(false);
         }
+    }
+
+    private void UpdateDraftDefaults()
+    {
+        documentSlugTimestamp = isNewDocument ? TryGetGeneratedSlugTimestamp(metadata.Slug) : null;
+        documentSlugFollowsTitle = isNewDocument && IsSameSlug(metadata.Slug, CreateDocumentDefaultSlug(metadata.Title));
+        documentPathFollowsSlug = isNewDocument && string.Equals(NormalizePathOrEmpty(documentPath), CreateDraftPath(metadata.Slug), StringComparison.Ordinal);
     }
 
     private async Task LoadDraftPreviewsAsync()
@@ -885,7 +962,8 @@
         {
             string targetDocument = documentKey;
             string[] urls = await MarkdownImages.GetUrlsAsync(BodyMarkdown).ConfigureAwait(false);
-            string[] missing = [.. urls.Where(url => MarkazorDraftImages.GetDraftPath(url) is not null && !pendingAssets.ContainsKey(url))];
+            string[] missing = [.. urls.Where(url => MarkazorDraftImages.GetDraftPath(url) is { } path
+                && !pendingAssets.ContainsKey(url) && !missingImages.Contains(path))];
             IReadOnlyList<MarkazorEditorAsset> images = await MarkazorDraftImageLoader.LoadAsync(
                 Session, documentRepository, missing, CancellationToken.None).ConfigureAwait(false);
             foreach (MarkazorEditorAsset asset in images)
@@ -907,7 +985,11 @@
 
     private async Task OnMarkdownChanged(string value)
     {
-        BodyMarkdown = value;
+        if (BodyMarkdown != value)
+        {
+            BodyMarkdown = value;
+            QueueLocalSave();
+        }
         await RefreshImageReferencesAsync().ConfigureAwait(false);
     }
 
@@ -947,6 +1029,7 @@
                 documentPath = CreateDraftPath(nextSlug);
             }
         }
+        QueueLocalSave();
     }
 
     private void OnMetadataSlugInput(ChangeEventArgs args)
@@ -958,6 +1041,7 @@
         {
             documentPath = CreateDraftPath(metadata.Slug);
         }
+        QueueLocalSave();
     }
 
     private void OnDocumentPathInput(ChangeEventArgs args)
@@ -967,6 +1051,7 @@
             NormalizePathOrEmpty(documentPath),
             CreateDraftPath(metadata.Slug),
             StringComparison.Ordinal);
+        QueueLocalSave();
     }
 
     private async Task SaveRequestedAsync()
@@ -1081,6 +1166,10 @@
             content,
             previewUrl,
             RequiresUpload: requiresUpload);
+        if (requiresUpload)
+        {
+            missingImages.Remove(repositoryPath);
+        }
         referencedPendingAssets = null;
         imageSources = null;
     }
@@ -1109,7 +1198,7 @@
 
     private async Task RefreshImageReferencesAsync()
     {
-        if (referencedPendingAssets is not null || pendingAssets.Count == 0)
+        if (referencedPendingAssets is not null || pendingAssets.Count == 0 && missingImages.Count == 0)
         {
             return;
         }
@@ -1122,6 +1211,7 @@
             return;
         }
 
+        missingImages.RemoveWhere(path => !urls.Contains(CreateAssetMarkdownPath(path), StringComparer.Ordinal));
         referencedPendingAssets = [.. urls.Where(pendingAssets.ContainsKey).Select(url => pendingAssets[url])
             .OrderBy(static asset => asset.MarkdownPath, StringComparer.Ordinal)];
     }
@@ -1252,6 +1342,10 @@
         if (!await ConfirmDiscardAsync().ConfigureAwait(false))
         {
             context.PreventNavigation();
+        }
+        else
+        {
+            await EndLocalDraftAsync().ConfigureAwait(false);
         }
     }
 
@@ -1584,8 +1678,13 @@
 
     public async ValueTask DisposeAsync()
     {
+        disposed = true;
         try
         {
+            if (recoveryModule is not null)
+            {
+                await recoveryModule.DisposeAsync().ConfigureAwait(false);
+            }
             await ClearAllPendingAssetsAsync().ConfigureAwait(false);
             if (assetModule is not null)
             {
@@ -1618,7 +1717,7 @@
 
         public string Category { get; set { field = value; frontMatter = null; } } = string.Empty;
 
-        public IReadOnlyList<string> AdditionalFrontMatterLines { get; private init; } = [];
+        public IReadOnlyList<string> AdditionalFrontMatterLines { get; init; } = [];
 
         public bool HasRequiredValues =>
             !string.IsNullOrWhiteSpace(Slug)

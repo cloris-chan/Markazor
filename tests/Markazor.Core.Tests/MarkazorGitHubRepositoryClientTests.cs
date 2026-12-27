@@ -42,6 +42,20 @@ public sealed class MarkazorGitHubRepositoryClientTests
     }
 
     [Fact]
+    public async Task AuthenticatedUserUsesStableAccountIdInsteadOfLoginOrToken()
+    {
+        using RecordingHandler handler = new();
+        handler.Enqueue(HttpStatusCode.OK, """{"login":"author","id":12345678901}""");
+        using HttpClient httpClient = new(handler);
+
+        MarkazorGitHubClientResult<GitHubUserResponse> user = await CreateClient(httpClient).GetAuthenticatedUserAsync(
+            "access-token", TestContext.Current.CancellationToken);
+
+        Assert.Equal(12345678901L, user.Value?.Id);
+        Assert.Equal("https://github.test/user", Assert.Single(handler.Requests).RequestUri.ToString());
+    }
+
+    [Fact]
     public async Task ReadBlobDecodesBase64Content()
     {
         using RecordingHandler handler = new();
