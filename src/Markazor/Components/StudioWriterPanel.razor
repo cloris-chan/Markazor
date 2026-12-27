@@ -12,6 +12,7 @@
 @inject IMarkazorSetupDiagnosticsService DiagnosticsService
 @inject IMarkazorContentCatalog Catalog
 @inject IMarkazorEditorService Editor
+@inject IMarkazorMarkdownImages MarkdownImages
 @inject NavigationManager Navigation
 @inject Microsoft.JSInterop.IJSRuntime JavaScript
 @implements IAsyncDisposable
@@ -247,6 +248,15 @@
                     </p>
                 }
 
+                    @if (metadata.IsDraft)
+                    {
+                        <p class="markazor-muted markazor-draft-note">New images stay off the site until you publish. Files in a public repository remain visible on GitHub. Existing assets/ images stay public.</p>
+                    }
+                    @if (imageWarning is not null)
+                    {
+                        <p class="markazor-warning" role="alert">@imageWarning</p>
+                    }
+
                     <section class="markazor-authoring-pane" aria-label="Article editor">
                         <MarkazorMarkdownEditor Value="@BodyMarkdown"
                                                 DocumentKey="@documentKey"
@@ -299,7 +309,7 @@
 </div>
 
 @code {
-    private const long MaxImageAssetBytes = 8L * 1024 * 1024;
+    private const long MaxImageAssetBytes = MarkazorEditorAsset.MaxBytes;
     private const string AcceptedImageTypes = "image/png,image/jpeg,image/webp,image/gif";
     private MarkazorSetupStatus? status;
     private MarkazorRepositoryStatus? documentRepository;
@@ -318,6 +328,7 @@
     private bool fileBrowserOpen;
     private EditorMetadataState metadata = new();
     private string baseFrontMatter = string.Empty;
+    private string? imageWarning;
     private IReadOnlyList<PendingEditorAsset>? referencedPendingAssets;
     private IReadOnlyDictionary<string, string>? imageSources;
     private string? sha;
@@ -487,6 +498,10 @@
         {
             await action().ConfigureAwait(false);
         }
+        catch (JSException)
+        {
+            SetError("Could not synchronize the browser editor. Check your text and images before retrying.");
+        }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             SetError("GitHub did not confirm the operation. Check the repository before retrying. Your editor contents are still available.");
@@ -619,7 +634,7 @@
     {
         if (result.Succeeded && result.Value is not null)
         {
-            MarkReferencedPendingAssetsUploaded();
+            MarkReferencedPendingAssetsUploaded(result.Value.Path);
             await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
             await RefreshEditorCatalogAsync().ConfigureAwait(false);
             SetSuccess("Saved to GitHub.");
@@ -719,7 +734,7 @@
 
             if (result.Succeeded && result.Value is not null)
             {
-                MarkReferencedPendingAssetsUploaded();
+                MarkReferencedPendingAssetsUploaded(result.Value.Path);
                 selectedDrafts.Remove(draftPath);
                 await ApplyDocumentAsync(result.Value, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
@@ -766,7 +781,9 @@
 
                 if (currentDraftIndex >= 0 && currentDraftIndex < result.PublishedDocuments.Count)
                 {
-                    await ApplyDocumentAsync(result.PublishedDocuments[currentDraftIndex], isNew: false).ConfigureAwait(false);
+                    MarkazorEditorDocument published = result.PublishedDocuments[currentDraftIndex];
+                    MarkReferencedPendingAssetsUploaded(published.Path);
+                    await ApplyDocumentAsync(published, isNew: false, clearPendingAssets: false).ConfigureAwait(false);
                 }
                 await RefreshEditorCatalogAsync().ConfigureAwait(false);
 
@@ -818,6 +835,7 @@
     {
         if (clearPendingAssets)
         {
+            imageWarning = null;
             await ClearAllPendingAssetsAsync().ConfigureAwait(false);
             documentKey = Guid.NewGuid().ToString("N");
         }
@@ -850,11 +868,47 @@
         documentSlugTimestamp = isNew ? TryGetGeneratedSlugTimestamp(metadata.Slug) : null;
         documentSlugFollowsTitle = isNew && IsSameSlug(metadata.Slug, CreateDocumentDefaultSlug(metadata.Title));
         documentPathFollowsSlug = isNew && string.Equals(NormalizePathOrEmpty(documentPath), CreateDraftPath(metadata.Slug), StringComparison.Ordinal);
+        if (clearPendingAssets && metadata.IsDraft && !isLocalPreview)
+        {
+            await LoadDraftPreviewsAsync().ConfigureAwait(false);
+        }
     }
 
-    private void OnMarkdownChanged(string value)
+    private async Task LoadDraftPreviewsAsync()
+    {
+        if (documentRepository is null || !BodyMarkdown.Contains(MarkazorRepositoryPaths.DraftAssetsRoot, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        try
+        {
+            string targetDocument = documentKey;
+            string[] urls = await MarkdownImages.GetUrlsAsync(BodyMarkdown).ConfigureAwait(false);
+            string[] missing = [.. urls.Where(url => MarkazorDraftImages.GetDraftPath(url) is not null && !pendingAssets.ContainsKey(url))];
+            IReadOnlyList<MarkazorEditorAsset> images = await MarkazorDraftImageLoader.LoadAsync(
+                Session, documentRepository, missing, CancellationToken.None).ConfigureAwait(false);
+            foreach (MarkazorEditorAsset asset in images)
+            {
+                await RegisterImageAsync(asset.RepositoryPath, asset.MarkdownPath, asset.ContentType,
+                    asset.Content.ToArray(), requiresUpload: false, targetDocument).ConfigureAwait(false);
+            }
+
+            if (targetDocument == documentKey && missing.Length > images.Count)
+            {
+                imageWarning = "Some draft images could not be loaded. Check their paths on GitHub before publishing.";
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JSException)
+        {
+            imageWarning = "Could not load all draft image previews. Your Markdown is still available.";
+        }
+    }
+
+    private async Task OnMarkdownChanged(string value)
     {
         BodyMarkdown = value;
+        await RefreshImageReferencesAsync().ConfigureAwait(false);
     }
 
     private void OnNewDraftTitleInput(ChangeEventArgs args)
@@ -982,8 +1036,24 @@
         string fileName = hash + extension;
         string repositoryPath = CreateAssetRepositoryPath(fileName);
         string markdownPath = CreateAssetMarkdownPath(repositoryPath);
+        string contentType = MarkazorEditorAsset.GetContentType(fileName);
+        await RegisterImageAsync(repositoryPath, markdownPath, contentType, content, requiresUpload: true, targetDocument).ConfigureAwait(false);
+        if (targetDocument != documentKey)
+        {
+            return;
+        }
+
+        string altText = string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(file.Name))
+            ? "image"
+            : Path.GetFileNameWithoutExtension(file.Name);
+        await InsertMarkdownAsync($"![{EscapeMarkdownAltText(altText)}]({markdownPath})").ConfigureAwait(false);
+        SetSuccess(metadata.IsDraft ? "Image ready. Saving keeps it with the draft until publication." : $"Image ready: {fileName}");
+    }
+
+    private async Task RegisterImageAsync(string repositoryPath, string markdownPath, string contentType,
+        byte[] content, bool requiresUpload, string targetDocument)
+    {
         string webPath = CreateAssetWebPath(repositoryPath);
-        string contentType = NormalizeImageContentType(file.ContentType, extension);
         IJSObjectReference? module = await EnsureAssetModuleAsync().ConfigureAwait(false);
         string? previewUrl = module is null
             ? null
@@ -1010,15 +1080,9 @@
             contentType,
             content,
             previewUrl,
-            RequiresUpload: true);
+            RequiresUpload: requiresUpload);
         referencedPendingAssets = null;
         imageSources = null;
-
-        string altText = string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(file.Name))
-            ? "image"
-            : Path.GetFileNameWithoutExtension(file.Name);
-        await InsertMarkdownAsync($"![{EscapeMarkdownAltText(altText)}]({markdownPath})").ConfigureAwait(false);
-        SetSuccess($"Image ready: {fileName}");
     }
 
     private async Task InsertMarkdownAsync(string markdown)
@@ -1030,7 +1094,7 @@
             return;
         }
 
-        BodyMarkdown += markdown;
+        await OnMarkdownChanged(BodyMarkdown + markdown).ConfigureAwait(false);
     }
 
     private async Task FlushEditorAsync()
@@ -1039,17 +1103,30 @@
         {
             await markdownEditor.FlushAsync().ConfigureAwait(false);
         }
+
+        await RefreshImageReferencesAsync().ConfigureAwait(false);
     }
 
-    private IReadOnlyList<PendingEditorAsset> GetReferencedPendingAssets()
+    private async Task RefreshImageReferencesAsync()
     {
-        return referencedPendingAssets ??=
-        [
-            .. pendingAssets.Values
-                .Where(asset => BodyMarkdown.Contains(asset.MarkdownPath, StringComparison.Ordinal))
-                .OrderBy(static asset => asset.MarkdownPath, StringComparer.Ordinal),
-        ];
+        if (referencedPendingAssets is not null || pendingAssets.Count == 0)
+        {
+            return;
+        }
+
+        string key = documentKey;
+        string body = BodyMarkdown;
+        string[] urls = await MarkdownImages.GetUrlsAsync(body).ConfigureAwait(false);
+        if (key != documentKey || body != BodyMarkdown)
+        {
+            return;
+        }
+
+        referencedPendingAssets = [.. urls.Where(pendingAssets.ContainsKey).Select(url => pendingAssets[url])
+            .OrderBy(static asset => asset.MarkdownPath, StringComparer.Ordinal)];
     }
+
+    private IReadOnlyList<PendingEditorAsset> GetReferencedPendingAssets() => referencedPendingAssets ?? [];
 
     private IReadOnlyList<MarkazorEditorAsset> GetReferencedPendingEditorAssets()
     {
@@ -1065,13 +1142,18 @@
         ];
     }
 
-    private void MarkReferencedPendingAssetsUploaded()
+    private void MarkReferencedPendingAssetsUploaded(string path)
     {
+        string root = IsDraftPath(path) ? MarkazorRepositoryPaths.DraftAssetsRoot : MarkazorRepositoryPaths.AssetsRoot;
         foreach (PendingEditorAsset asset in GetReferencedPendingAssets())
         {
-            pendingAssets[asset.MarkdownPath] = asset with { RequiresUpload = false };
+            string repositoryPath = root + Path.GetFileName(asset.RepositoryPath);
+            string markdownPath = CreateAssetMarkdownPath(repositoryPath);
+            pendingAssets.Remove(asset.MarkdownPath);
+            pendingAssets[markdownPath] = asset with { RepositoryPath = repositoryPath, MarkdownPath = markdownPath, RequiresUpload = false };
         }
 
+        imageSources = null;
         referencedPendingAssets = null;
     }
 
@@ -1429,7 +1511,7 @@
 
     private string CreateAssetRepositoryPath(string fileName)
     {
-        return MarkazorRepositoryPaths.AssetsRoot + fileName;
+        return (metadata.IsDraft ? MarkazorRepositoryPaths.DraftAssetsRoot : MarkazorRepositoryPaths.AssetsRoot) + fileName;
     }
 
     private static string CreateAssetMarkdownPath(string repositoryPath)
@@ -1465,24 +1547,6 @@
                 ".webp" => ".webp",
                 ".gif" => ".gif",
                 _ => null,
-            },
-        };
-    }
-
-    private static string NormalizeImageContentType(string contentType, string extension)
-    {
-        string normalizedContentType = contentType.Trim().ToLowerInvariant();
-
-        return normalizedContentType switch
-        {
-            "image/png" or "image/jpeg" or "image/webp" or "image/gif" => normalizedContentType,
-            _ => extension switch
-            {
-                ".png" => "image/png",
-                ".jpg" or ".jpeg" => "image/jpeg",
-                ".webp" => "image/webp",
-                ".gif" => "image/gif",
-                _ => "application/octet-stream",
             },
         };
     }

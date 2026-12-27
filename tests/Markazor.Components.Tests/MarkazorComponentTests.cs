@@ -139,6 +139,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(new FakeCatalog());
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(new FakeEditor());
         context.Services.AddSingleton<IMarkazorPwaUpdateService>(new FakePwaUpdateService());
         Microsoft.AspNetCore.Components.NavigationManager navigation =
@@ -904,6 +905,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -928,6 +930,7 @@ public sealed class MarkazorComponentTests
         context.Services.AddSingleton<IMarkazorSetupDiagnosticsService>(
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog ?? new FakeCatalog());
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
         component.WaitForAssertion(() => Assert.NotEmpty(component.FindAll(".markazor-document-actions")));
@@ -1006,6 +1009,9 @@ public sealed class MarkazorComponentTests
         await component.InvokeAsync(() => field.Instance.NotifyImageFile(
             "sample.png", "image/png", [1, 2, 3], field.Instance.DocumentKey));
         string inserted = Assert.IsType<string>(Assert.Single(module.Invocations["insertText"]).Arguments[1]);
+        string path = inserted[(inserted.IndexOf("](", StringComparison.Ordinal) + 2)..^1];
+        Assert.StartsWith("../drafts/assets/", path, StringComparison.Ordinal);
+        module.Setup<string[]>("getImageUrls", _ => true).SetResult([path]);
         module.Setup<string>("getValue", _ => true).SetResult("Draft body\n" + inserted);
 
         await WriterButton(component, "Delete").ClickAsync(new());
@@ -1124,6 +1130,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -1169,6 +1176,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -1219,6 +1227,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -1287,6 +1296,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -1339,6 +1349,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -1371,6 +1382,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -1442,6 +1454,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();
@@ -1492,6 +1505,7 @@ public sealed class MarkazorComponentTests
             new FakeDiagnosticsService(CreateDiagnostics(ready: true, canPush: true)));
         context.Services.AddSingleton<IMarkazorSettingsSyncService>(new FakeSettingsSyncService());
         context.Services.AddSingleton<IMarkazorContentCatalog>(catalog);
+        context.Services.AddSingleton<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         context.Services.AddSingleton<IMarkazorEditorService>(editor);
 
         IRenderedComponent<StudioWriterPanel> component = context.Render<StudioWriterPanel>();

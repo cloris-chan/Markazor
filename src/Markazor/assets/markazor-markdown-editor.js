@@ -5,6 +5,7 @@ import {
 import '@muyajs/core/lib/core.css';
 import './markazor-muya.css';
 import { rewriteImageUrls, restoreDisplayUrls } from './markdown-images.js';
+export { getImageUrls, rewriteImageUrls } from './markdown-images.js';
 import profile from './markdown-profile.json';
 import { bindEditorTools, focusEditor, openInsertMenu, showBlockHandle } from './muya-tools.js';
 

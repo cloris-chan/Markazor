@@ -12,7 +12,7 @@ self.addEventListener('message', event => {
 const cacheNamePrefix = 'offline-cache-';
 const cacheName = `${cacheNamePrefix}${self.assetsManifest.version}`;
 const offlineAssetsInclude = [ /\.dll$/, /\.pdb$/, /\.wasm/, /\.html/, /\.js$/, /\.json$/, /\.css$/, /\.woff2?$/, /\.png$/, /\.svg$/, /\.webp$/, /\.jpe?g$/, /\.gif$/, /\.ico$/, /\.blat$/, /\.dat$/, /\.webmanifest$/, /\.md$/ ];
-const offlineAssetsExclude = [ /^service-worker\.js$/, /(^|\/)_markazor\/content\/drafts\//, /(^|\/)staticwebapp\.config\.json$/ ];
+const offlineAssetsExclude = [ /^service-worker\.js$/, /^\/?drafts\//, /(^|\/)_markazor\/content\/drafts\//, /(^|\/)staticwebapp\.config\.json$/ ];
 const editorAsset = /(?:^|\/)_content\/Markazor\/(?:editor\/|markazor-markdown-editor(?:\.[^/]+)?\.(?:js|css)$)/;
 
 const baseUrl = new URL('/', self.origin);

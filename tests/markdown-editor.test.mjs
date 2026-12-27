@@ -9,7 +9,7 @@ import { dirname, extname, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { gzipSync } from 'node:zlib';
 import { buildEditorAssets } from '../src/Markazor/assets/build-editor.mjs';
-import { rewriteImageUrls } from '../src/Markazor/assets/markdown-images.js';
+import { getImageUrls, rewriteImageUrls } from '../src/Markazor/assets/markdown-images.js';
 
 const require = createRequire(new URL('../src/Markazor/package.json', import.meta.url));
 const engines = require('playwright');
@@ -108,6 +108,23 @@ test('image display mapping preserves code samples, links, references, and attri
   assert.ok(mapped.includes('[image]: blob:local-test "Title"'));
   assert.ok(mapped.includes('<img src="blob:local-test" alt="raw">'));
   assert.equal(rewriteImageUrls(mapped, { 'blob:local-test': '/assets/book.png' }), source);
+});
+
+test('draft promotion only discovers actual image destinations, once per URL', () => {
+  const draft = '../drafts/assets/abc.png';
+  const published = '../assets/abc.png';
+  const source = [
+    '![Inline](' + draft + ' "Title")', '![Another](' + draft + ')',
+    '![ref][photo]', '[photo]: ../drafts/assets/second.webp',
+    '<img alt="photo" data-src="ignored" src="' + draft + '">',
+    '[link](' + draft + ')', 'Example path ' + draft, '`![](' + draft + ')`',
+    '~~~md\n![](' + draft + ')\n~~~', '    ![](ignored.png)', '[unused]: ignored.png',
+    '<!-- <img src="ignored"> -->', '<pre><img src="ignored"></pre>',
+  ];
+  const input = source.join('\n\n');
+  assert.deepEqual(getImageUrls(input), [draft, '../drafts/assets/second.webp']);
+  const expected = source.map((line, index) => index < 5 ? line.replace(draft, published) : line);
+  assert.equal(rewriteImageUrls(input, { [draft]: published }), expected.join('\n\n'));
 });
 
 for (const engine of browsers) {

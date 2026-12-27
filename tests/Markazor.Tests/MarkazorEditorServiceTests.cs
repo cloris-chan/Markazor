@@ -58,7 +58,7 @@ public sealed class MarkazorEditorServiceTests
             """{"ref":"refs/heads/main","object":{"sha":"commit-2","type":"commit"}}""");
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages());
 
         MarkazorBatchPublishResult result = await editor.PublishDraftsAsync(
             [Selected(), Selected("drafts/two.md", "blob-2")],
@@ -103,7 +103,7 @@ public sealed class MarkazorEditorServiceTests
             }
             """);
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
 
         MarkazorBatchPublishResult result = await editor.PublishDraftsAsync(
             [Selected("drafts/archive/idea.md")],
@@ -154,7 +154,7 @@ public sealed class MarkazorEditorServiceTests
             HttpStatusCode.OK,
             """{"ref":"refs/heads/main","object":{"sha":"commit-2","type":"commit"}}""");
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
 
         MarkazorBatchPublishResult result = await editor.PublishDraftsAsync(
             [Selected("drafts/idea.md")],
@@ -188,7 +188,7 @@ public sealed class MarkazorEditorServiceTests
             }
             """);
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
 
         MarkazorBatchPublishResult result = await editor.PublishDraftsAsync(
             [Selected()],
@@ -206,7 +206,7 @@ public sealed class MarkazorEditorServiceTests
         using EditorHandler handler = new();
         EnqueuePublishAttempt(handler, "1", HttpStatusCode.OK, HttpStatusCode.UnprocessableEntity);
         using FakeSession session = new(handler);
-        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog())
+        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
             .PublishDraftsAsync([Selected()], TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
         Assert.Equal(MarkazorGitHubClientResultKind.Error, result.Kind);
@@ -220,7 +220,7 @@ public sealed class MarkazorEditorServiceTests
         using EditorHandler handler = new();
         EnqueuePublishAttempt(handler, "1", HttpStatusCode.OK, draftSha: "changed");
         using FakeSession session = new(handler);
-        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog())
+        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
             .PublishDraftsAsync([Selected(), Selected("drafts/missing.md", "missing")], TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
@@ -236,7 +236,7 @@ public sealed class MarkazorEditorServiceTests
     {
         using EditorHandler handler = new();
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
         MarkazorDraftSelection other = Selected() with { Repository = new("owner", "repo", "other") };
 
         foreach (MarkazorDraftSelection draft in new[] { Selected(sha: ""), other })
@@ -255,7 +255,7 @@ public sealed class MarkazorEditorServiceTests
         EnqueuePublishAttempt(handler, "1", HttpStatusCode.Conflict);
         EnqueuePublishAttempt(handler, "2", HttpStatusCode.OK, draftSha: "unseen");
         using FakeSession session = new(handler);
-        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog())
+        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
             .PublishDraftsAsync([Selected()], TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
@@ -273,7 +273,7 @@ public sealed class MarkazorEditorServiceTests
         EnqueuePublishAttempt(handler, "1", HttpStatusCode.Conflict);
         EnqueuePublishAttempt(handler, "2", HttpStatusCode.OK);
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
 
         MarkazorBatchPublishResult result = await editor.PublishDraftsAsync(
             [Selected()],
@@ -298,7 +298,7 @@ public sealed class MarkazorEditorServiceTests
         EnqueuePublishAttempt(handler, "1", HttpStatusCode.Conflict);
         EnqueuePublishAttempt(handler, "2", HttpStatusCode.Conflict);
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
 
         MarkazorBatchPublishResult result = await editor.PublishDraftsAsync(
             [Selected()],
@@ -326,7 +326,7 @@ public sealed class MarkazorEditorServiceTests
             """);
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages());
 
         MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.SaveAsync(
             "posts/hello.md",
@@ -353,7 +353,7 @@ public sealed class MarkazorEditorServiceTests
             """);
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages());
         const string Markdown = """
             ---
             title: Saved title
@@ -408,7 +408,7 @@ public sealed class MarkazorEditorServiceTests
               "truncated":false,
               "tree":[
                 {"path":"drafts/hello.md","mode":"100644","type":"blob","sha":"document-blob"},
-                {"path":"assets/hash.png","mode":"100644","type":"blob","sha":"asset-blob"}
+                {"path":"drafts/assets/hash.png","mode":"100644","type":"blob","sha":"asset-blob"}
               ]
             }
             """);
@@ -418,21 +418,21 @@ public sealed class MarkazorEditorServiceTests
             """{"ref":"refs/heads/main","object":{"sha":"commit-2","type":"commit"}}""");
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages("../drafts/assets/hash.png"));
         const string Markdown = """
             ---
             title: Saved title
             draft: true
             ---
 
-            ![Image](/assets/hash.png)
+            ![Image](../drafts/assets/hash.png)
             """;
 
         MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.SaveAsync(
             "drafts/hello.md",
             Markdown,
             "old-sha",
-            [new MarkazorEditorAsset("assets/hash.png", "/assets/hash.png", "image/png", new byte[] { 1, 2, 3 })],
+            [new MarkazorEditorAsset("drafts/assets/hash.png", "../drafts/assets/hash.png", "image/png", new byte[] { 1, 2, 3 })],
             TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
@@ -449,7 +449,7 @@ public sealed class MarkazorEditorServiceTests
             request.Uri.AbsolutePath.EndsWith("/git/trees", StringComparison.Ordinal));
         Assert.Contains("\"path\":\"drafts/hello.md\"", treeRequest.Body, StringComparison.Ordinal);
         Assert.Contains("\"sha\":\"document-blob\"", treeRequest.Body, StringComparison.Ordinal);
-        Assert.Contains("\"path\":\"assets/hash.png\"", treeRequest.Body, StringComparison.Ordinal);
+        Assert.Contains("\"path\":\"drafts/assets/hash.png\"", treeRequest.Body, StringComparison.Ordinal);
         Assert.Contains("\"sha\":\"asset-blob\"", treeRequest.Body, StringComparison.Ordinal);
     }
 
@@ -470,13 +470,14 @@ public sealed class MarkazorEditorServiceTests
               "sha":"tree-1",
               "truncated":false,
               "tree":[
-                {"path":"assets/hash.png","mode":"100644","type":"blob","sha":"asset-blob"}
+                {"path":"drafts/assets/hash.png","mode":"100644","type":"blob","sha":"asset-blob"}
               ]
             }
             """);
         handler.Enqueue(
             HttpStatusCode.Created,
             """{"sha":"document-blob","encoding":"base64","content":""}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"sha":"asset-blob","encoding":"base64","content":"AQID"}""");
         handler.Enqueue(
             HttpStatusCode.Created,
             """
@@ -493,21 +494,21 @@ public sealed class MarkazorEditorServiceTests
             HttpStatusCode.OK,
             """{"ref":"refs/heads/main","object":{"sha":"commit-2","type":"commit"}}""");
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages("../drafts/assets/hash.png"));
         const string Markdown = """
             ---
             title: Saved title
             draft: true
             ---
 
-            ![Image](/assets/hash.png)
+            ![Image](../drafts/assets/hash.png)
             """;
 
         MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.SaveAsync(
             "drafts/hello.md",
             Markdown,
             null,
-            [new MarkazorEditorAsset("assets/hash.png", "/assets/hash.png", "image/png", new byte[] { 1, 2, 3 })],
+            [new MarkazorEditorAsset("drafts/assets/hash.png", "../drafts/assets/hash.png", "image/png", new byte[] { 1, 2, 3 })],
             TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
@@ -553,7 +554,7 @@ public sealed class MarkazorEditorServiceTests
             """{"ref":"refs/heads/main","object":{"sha":"commit-2","type":"commit"}}""");
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages());
         const string Markdown = """
             ---
             title: New Draft
@@ -623,7 +624,7 @@ public sealed class MarkazorEditorServiceTests
             """{"ref":"refs/heads/main","object":{"sha":"commit-2","type":"commit"}}""");
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages("/assets/hash.png"));
         const string Markdown = """
             ---
             title: Hello
@@ -658,6 +659,140 @@ public sealed class MarkazorEditorServiceTests
         Assert.Contains("\"path\":\"assets/hash.png\"", treeRequest.Body, StringComparison.Ordinal);
         Assert.Contains("\"sha\":\"asset-blob\"", treeRequest.Body, StringComparison.Ordinal);
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishingPromotesSharedDraftImagesOnlyOnceWithoutRemovingTheOriginal(bool batch)
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """
+            {"path":"drafts/one.md","type":"blob","sha":"blob-1"},
+            {"path":"drafts/two.md","type":"blob","sha":"blob-2"},
+            {"path":"drafts/assets/shared.png","type":"blob","sha":"picture"}
+            """);
+        const string Markdown = """
+            ---
+            summary: ../drafts/assets/shared.png
+            draft: true
+            ---
+            ![A](../drafts/assets/shared.png)
+            ![B](../drafts/assets/shared.png)
+            ![Public](../assets/old.png)
+            """;
+        if (batch)
+        {
+            handler.Enqueue(HttpStatusCode.OK, MarkdownBlob("blob-1", Markdown));
+            handler.Enqueue(HttpStatusCode.OK, MarkdownBlob("blob-2", Markdown));
+        }
+
+        EnqueueImageCommit(handler);
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages("../drafts/assets/shared.png", "../assets/old.png"));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        IReadOnlyList<MarkazorEditorDocument> documents;
+        if (batch)
+        {
+            MarkazorBatchPublishResult result = await editor.PublishDraftsAsync([Selected(), Selected("drafts/two.md", "blob-2")], ct);
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal(2, result.PublishedDocuments.Count);
+            documents = result.PublishedDocuments;
+        }
+        else
+        {
+            MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.PublishDraftAsync(
+                "drafts/one.md", Markdown, "blob-1", cancellationToken: ct);
+            Assert.True(result.Succeeded, result.Message);
+            documents = [Assert.IsType<MarkazorEditorDocument>(result.Value)];
+        }
+
+        Assert.All(documents, document =>
+        {
+            Assert.Contains("summary: ../drafts/assets/shared.png", document.Markdown, StringComparison.Ordinal);
+            Assert.Contains("![A](../assets/shared.png)", document.Markdown, StringComparison.Ordinal);
+            Assert.Contains("![B](../assets/shared.png)", document.Markdown, StringComparison.Ordinal);
+            Assert.Contains("![Public](../assets/old.png)", document.Markdown, StringComparison.Ordinal);
+        });
+        RecordedRequest tree = Assert.Single(handler.Requests, request =>
+            request.Uri.AbsolutePath.EndsWith("/git/trees", StringComparison.Ordinal));
+        Assert.Equal(2, tree.Body.Split("\"path\":\"assets/shared.png\"", StringSplitOptions.None).Length);
+        Assert.Contains("\"sha\":\"picture\"", tree.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"path\":\"drafts/assets/", tree.Body, StringComparison.Ordinal);
+        Assert.Single(handler.Requests, request => request.Method == HttpMethod.Patch);
+    }
+
+    [Theory]
+    [InlineData("", "missing")]
+    [InlineData("""{"path":"drafts/assets/a.png","type":"blob","sha":"mine"},{"path":"assets/a.png","type":"blob","sha":"other"}""", "already exists")]
+    public async Task UnavailableDraftImageStopsPublicationBeforeChanges(string entries, string problem)
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, entries);
+        using FakeSession session = new(handler);
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(
+            session, new FakeCatalog(), new TestImages("../drafts/assets/a.png"))
+            .PublishDraftAsync("drafts/one.md", "![A](../drafts/assets/a.png)", null, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(problem, result.Message, StringComparison.Ordinal);
+        Assert.Contains("a.png", result.Message, StringComparison.Ordinal);
+        Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DirectPublicationUploadsOnlyReferencedImagesIntoThePublicFolder(bool referenced)
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, "");
+        if (referenced)
+        {
+            handler.Enqueue(HttpStatusCode.Created, """{"sha":"picture"}""");
+        }
+
+        EnqueueImageCommit(handler);
+        using FakeSession session = new(handler);
+        TestImages images = referenced ? new("../drafts/assets/a.png") : new();
+        MarkazorEditorService editor = new(session, new FakeCatalog(), images);
+        MarkazorEditorAsset asset = new("drafts/assets/a.png", "../drafts/assets/a.png", "image/png", new byte[] { 1, 2, 3 });
+        string markdown = referenced ? "![A](../drafts/assets/a.png)" : "Example: ../drafts/assets/a.png";
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.PublishDraftAsync(
+            "drafts/one.md", markdown, null, [asset], TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Contains(referenced ? "![A](../assets/a.png)" : markdown, result.Value?.Markdown, StringComparison.Ordinal);
+        RecordedRequest tree = Assert.Single(handler.Requests, request => request.Uri.AbsolutePath.EndsWith("/git/trees", StringComparison.Ordinal));
+        Assert.DoesNotContain("\"path\":\"drafts/", tree.Body, StringComparison.Ordinal);
+        Assert.Equal(referenced, tree.Body.Contains("\"path\":\"assets/a.png\"", StringComparison.Ordinal));
+        Assert.Equal(referenced, handler.Requests.Exists(request => request.Uri.AbsolutePath.EndsWith("/git/blobs", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task DirectPublicationDoesNotSilentlySubstituteDifferentImageBytes()
+    {
+        using EditorHandler handler = new();
+        EnqueueTree(handler, """{"path":"assets/a.png","type":"blob","sha":"different"}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"sha":"different","encoding":"base64","content":"BAUG"}""");
+        using FakeSession session = new(handler);
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages("../drafts/assets/a.png"));
+        MarkazorEditorAsset asset = new("drafts/assets/a.png", "../drafts/assets/a.png", "image/png", new byte[] { 1, 2, 3 });
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await editor.PublishDraftAsync(
+            "drafts/one.md", "![A](../drafts/assets/a.png)", null, [asset], TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("already exists", result.Message, StringComparison.Ordinal);
+        Assert.All(handler.Methods, method => Assert.Equal(HttpMethod.Get, method));
+    }
+
+    private static void EnqueueImageCommit(EditorHandler handler)
+    {
+        handler.Enqueue(HttpStatusCode.Created, """
+            {"sha":"new-tree","tree":[{"path":"posts/one.md","type":"blob","sha":"post-1"},{"path":"posts/two.md","type":"blob","sha":"post-2"}]}
+            """);
+        handler.Enqueue(HttpStatusCode.Created, """{"sha":"new-commit"}""");
+        handler.Enqueue(HttpStatusCode.OK, """{"ref":"refs/heads/main","object":{"sha":"new-commit","type":"commit"}}""");
+    }
+
 
     [Fact]
     public async Task DeleteConflictReturnsLatestShaForExplicitSecondDelete()
@@ -676,7 +811,7 @@ public sealed class MarkazorEditorServiceTests
             """);
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages());
 
         MarkazorEditorOperationResult result = await editor.DeleteAsync(
             "posts/hello.md",
@@ -699,7 +834,7 @@ public sealed class MarkazorEditorServiceTests
         using EditorHandler handler = new();
         EnqueueTree(handler, """{"path":"posts/current.md","type":"blob","sha":"old"}""");
         using FakeSession session = new(handler);
-        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog())
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
             .SaveAsync("posts/current.md", $"---\n{field}\n---\nBody", "old", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
@@ -713,7 +848,7 @@ public sealed class MarkazorEditorServiceTests
     {
         using EditorHandler handler = new();
         using FakeSession session = new(handler);
-        MarkazorEditorService editor = new(session, new FakeCatalog());
+        MarkazorEditorService editor = new(session, new FakeCatalog(), new TestImages());
         CancellationToken ct = TestContext.Current.CancellationToken;
         Assert.False((await editor.SaveAsync("posts/one.md", "New", null, cancellationToken: ct)).Succeeded);
         Assert.False((await editor.SaveAsync("drafts/one.md", "---\ndraft: false\n---\nBody", "old", cancellationToken: ct)).Succeeded);
@@ -735,7 +870,7 @@ public sealed class MarkazorEditorServiceTests
         using FakeSession session = new(handler);
         FakeCatalog catalog = new();
         catalog.UpsertDocument("posts/subdir/other.md", "---\nslug: different\n---\nOld", "previous");
-        MarkazorEditorService editor = new(session, catalog);
+        MarkazorEditorService editor = new(session, catalog, new TestImages());
         const string Markdown = "---\nslug: intro\n---\nText";
         CancellationToken ct = TestContext.Current.CancellationToken;
         MarkazorEditorOperationResult<MarkazorEditorDocument> result = save
@@ -760,7 +895,7 @@ public sealed class MarkazorEditorServiceTests
         handler.Enqueue(HttpStatusCode.OK, MarkdownBlob("blob-1", "---\nslug: hello\n---\nOne"));
         handler.Enqueue(HttpStatusCode.OK, MarkdownBlob("blob-2", "---\nslug: Hello\n---\nTwo"));
         using FakeSession session = new(handler);
-        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog())
+        MarkazorBatchPublishResult result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
             .PublishDraftsAsync([Selected(), Selected("drafts/two.md", "blob-2")], TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
         Assert.Contains("posts/one.md", result.Message, StringComparison.Ordinal);
@@ -775,7 +910,7 @@ public sealed class MarkazorEditorServiceTests
         EnqueueTree(handler, """{"path":"posts/other.md","type":"blob","sha":"other"}""");
         handler.Enqueue(HttpStatusCode.Forbidden, """{"message":"forbidden"}""");
         using FakeSession session = new(handler);
-        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog())
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
             .PublishDraftAsync("drafts/one.md", "One", null, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
@@ -793,7 +928,7 @@ public sealed class MarkazorEditorServiceTests
         handler.Enqueue(HttpStatusCode.Created, """{"sha":"new-commit"}""");
         handler.Enqueue(HttpStatusCode.OK, """{"ref":"refs/heads/main","object":{"sha":"new-commit","type":"commit"}}""");
         using FakeSession session = new(handler);
-        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog())
+        MarkazorEditorOperationResult<MarkazorEditorDocument> result = await new MarkazorEditorService(session, new FakeCatalog(), new TestImages())
             .SaveAsync("posts/current.md", "Changed", "old", cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded);
@@ -808,6 +943,23 @@ public sealed class MarkazorEditorServiceTests
         handler.Enqueue(HttpStatusCode.OK, """{"ref":"refs/heads/main","object":{"sha":"commit-1","type":"commit"}}""");
         handler.Enqueue(HttpStatusCode.OK, """{"sha":"commit-1","tree":{"sha":"tree-1","type":"tree"}}""");
         handler.Enqueue(HttpStatusCode.OK, $$"""{"sha":"tree-1","truncated":false,"tree":[{{entries}}]}""");
+    }
+
+    private sealed class TestImages(params string[] urls) : IMarkazorMarkdownImages
+    {
+        public ValueTask<string[]> GetUrlsAsync(string body, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(urls);
+
+        public ValueTask<string> RewriteAsync(string body, IReadOnlyDictionary<string, string> replacements,
+            CancellationToken cancellationToken = default)
+        {
+            foreach ((string url, string replacement) in replacements)
+            {
+                body = body.Replace("](" + url + ")", "](" + replacement + ")", StringComparison.Ordinal);
+            }
+
+            return ValueTask.FromResult(body);
+        }
     }
 
     private sealed class FakeCatalog : IMarkazorContentCatalog

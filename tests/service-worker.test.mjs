@@ -25,6 +25,8 @@ function createWorker() {
     '/404.html',
     '/site.css',
     '/_markazor/content/drafts/private.md',
+    '/drafts/assets/draft-only.png',
+    '/assets/shared.png',
     '/_content/Markazor/markazor-markdown-editor.js',
     '/_content/Markazor/markazor-markdown-editor.css',
     '/_content/Markazor/markazor-markdown-editor.hash123.js',
@@ -146,6 +148,7 @@ test('installation excludes drafts and activation only removes older owned cache
   assert.ok(state.installed.some(url => url.endsWith('/_markazor/content/posts/C%23%20hello%25.md.json')));
   assert.ok(state.installed.every(url => !url.includes('#')));
   assert.ok(state.installed.every(url => !url.includes('/drafts/')));
+  assert.ok(state.installed.some(url => url.endsWith('/assets/shared.png')));
   assert.ok(state.installed.every(url => !url.includes('/editor/') && !url.includes('markazor-markdown-editor.')));
   await context.onActivate({});
   assert.deepEqual(state.deleted, ['offline-cache-old']);

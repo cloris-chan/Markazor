@@ -7,7 +7,8 @@ using Markazor.Core.Setup;
 
 namespace Markazor.Editing;
 
-public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarkazorContentCatalog catalog) : IMarkazorEditorService
+public sealed class MarkazorEditorService(
+    IMarkazorClientSession session, IMarkazorContentCatalog catalog, IMarkazorMarkdownImages images) : IMarkazorEditorService
 {
     public async Task<MarkazorEditorOperationResult<MarkazorEditorDocument>> LoadAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -65,10 +66,16 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
             return FailedDocument($"'{path}' is under drafts/. Use Publish to make it public.");
         }
 
-        IReadOnlyList<MarkazorEditorAsset> referencedAssets = GetReferencedAssets(markdown, assets);
-        if (!draft || referencedAssets.Count > 0)
+        MarkazorDraftImages prepared = await MarkazorDraftImages.PrepareAsync(
+            images, markdown, draft, assets, cancellationToken).ConfigureAwait(false);
+        if (prepared.Error is not null)
         {
-            return await SaveAtRevisionAsync(path, markdown, sha, referencedAssets, cancellationToken).ConfigureAwait(false);
+            return FailedDocument(prepared.Error);
+        }
+
+        if (!draft || prepared.HasImages)
+        {
+            return await SaveAtRevisionAsync(path, prepared, sha, cancellationToken).ConfigureAwait(false);
         }
 
         MarkazorGitHubClientResult<MarkazorGitHubContentMutationResult> result = await session.ExecuteGitHubAsync(
@@ -150,7 +157,6 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
             return FailedDocument($"Draft {normalizedDraftPath} cannot be mapped to a published content path.");
         }
 
-        IReadOnlyList<MarkazorEditorAsset> referencedAssets = GetReferencedAssets(markdown, assets);
         MarkazorRepositoryStatus target = session.SetupStatus!.Repository;
         MarkazorRepositorySettings repository = target.ToRepositorySettings();
         MarkazorGitHubClientResult<MarkazorGitHubCommit> baseCommit = await session.ReadBranchAsync(repository, cancellationToken).ConfigureAwait(false);
@@ -225,7 +231,14 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
                 MarkazorGitHubClientResultKind.Conflict);
         }
 
-        string publishedMarkdown = MarkdownContent.MarkAsPublished(markdown);
+        MarkazorDraftImages prepared = await MarkazorDraftImages.PrepareAsync(
+            images, markdown, draft: false, assets, cancellationToken).ConfigureAwait(false);
+        if (prepared.Error is not null)
+        {
+            return FailedDocument(prepared.Error);
+        }
+
+        string publishedMarkdown = MarkdownContent.MarkAsPublished(prepared.Markdown);
         string? publicationError = await ValidatePublicationsAsync(
             target, baseTree.Value, [new MarkazorEditorDocument(publishedPath, publishedMarkdown, null)], cancellationToken).ConfigureAwait(false);
         if (publicationError is not null)
@@ -239,7 +252,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
             changes.Add(MarkazorGitHubTreeFileChange.Remove(normalizedDraftPath));
         }
 
-        MarkazorEditorOperationResult assetResult = await AddAssetsAsync(referencedAssets, treeEntries, changes, repository, cancellationToken).ConfigureAwait(false);
+        MarkazorEditorOperationResult assetResult = await AddAssetsAsync(prepared, treeEntries, changes, repository, cancellationToken).ConfigureAwait(false);
         if (!assetResult.Succeeded)
         {
             return new(false, null, assetResult.Message, assetResult.Kind);
@@ -333,8 +346,9 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
     }
 
     private async Task<MarkazorEditorOperationResult<MarkazorEditorDocument>> SaveAtRevisionAsync(
-        string normalizedPath, string markdown, string? sha, IReadOnlyList<MarkazorEditorAsset> assets, CancellationToken cancellationToken)
+        string normalizedPath, MarkazorDraftImages prepared, string? sha, CancellationToken cancellationToken)
     {
+        string markdown = prepared.Markdown;
         MarkazorRepositoryStatus target = session.SetupStatus!.Repository;
         MarkazorRepositorySettings repository = target.ToRepositorySettings();
         MarkazorGitHubClientResult<MarkazorGitHubCommit> baseCommit = await session.ReadBranchAsync(repository, cancellationToken).ConfigureAwait(false);
@@ -390,7 +404,7 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
         }
 
         List<MarkazorGitHubTreeFileChange> changes = [MarkazorGitHubTreeFileChange.UpsertBlob(normalizedPath, documentBlob.Value.Sha),];
-        MarkazorEditorOperationResult assetResult = await AddAssetsAsync(assets, treeEntries, changes, repository, cancellationToken).ConfigureAwait(false);
+        MarkazorEditorOperationResult assetResult = await AddAssetsAsync(prepared, treeEntries, changes, repository, cancellationToken).ConfigureAwait(false);
         if (!assetResult.Succeeded)
         {
             return new(false, null, assetResult.Message, assetResult.Kind);
@@ -479,7 +493,14 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
             }
 
             string publishedPath = destinations[index];
-            string publishedMarkdown = MarkdownContent.MarkAsPublished(blob.Value.ContentText);
+            MarkazorDraftImages prepared = await MarkazorDraftImages.PrepareAsync(
+                images, blob.Value.ContentText, draft: false, assets: null, cancellationToken).ConfigureAwait(false);
+            if ((prepared.Error ?? prepared.IncludeStoredImages(treeEntries, changes)) is { } error)
+            {
+                return FailedBatch($"{draft.Path}: {error}", attemptCount: attempt);
+            }
+
+            string publishedMarkdown = MarkdownContent.MarkAsPublished(prepared.Markdown);
             changes.Add(MarkazorGitHubTreeFileChange.Upsert(publishedPath, publishedMarkdown));
             changes.Add(MarkazorGitHubTreeFileChange.Remove(draft.Path));
             publishedDocuments.Add(new MarkazorEditorDocument(publishedPath, publishedMarkdown, null));
@@ -558,27 +579,38 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
     }
 
     private async Task<MarkazorEditorOperationResult> AddAssetsAsync(
-        IReadOnlyList<MarkazorEditorAsset> assets, Dictionary<string, MarkazorGitHubTreeEntry> treeEntries,
+        MarkazorDraftImages prepared, Dictionary<string, MarkazorGitHubTreeEntry> treeEntries,
         List<MarkazorGitHubTreeFileChange> changes, MarkazorRepositorySettings repository, CancellationToken cancellationToken)
     {
-        foreach (MarkazorEditorAsset asset in assets)
+        if (prepared.IncludeStoredImages(treeEntries, changes) is { } error)
         {
-            string path;
-            try
-            {
-                path = ContentPathPolicy.NormalizeGitHubPath(asset.RepositoryPath);
-            }
-            catch (ArgumentException exception)
-            {
-                return new(false, exception.Message);
-            }
+            return new(false, error);
+        }
 
-            if (!IsAssetPathAllowed(path))
+        foreach (MarkazorEditorAsset asset in prepared.Uploads)
+        {
+            string path = asset.RepositoryPath;
+            if (treeEntries.TryGetValue(path, out MarkazorGitHubTreeEntry? existing))
             {
-                return new(false, $"Asset path '{path}' is not under the configured asset root.");
-            }
+                if (existing.Type != "blob" || string.IsNullOrWhiteSpace(existing.Sha))
+                {
+                    return new(false, $"The image path '{path}' is already in use.");
+                }
 
-            if (!treeEntries.ContainsKey(path))
+                MarkazorGitHubClientResult<byte[]> current = await session.ExecuteGitHubAsync(
+                    (client, token, ct) => client.ReadBlobBytesAsync(existing.Sha, token, MarkazorEditorAsset.MaxBytes, ct),
+                    repository, cancellationToken).ConfigureAwait(false);
+                if (!current.Succeeded || current.Value is null)
+                {
+                    return new(false, $"Unable to verify the existing image '{path}'. Try again.", current.Kind);
+                }
+
+                if (!asset.Content.Span.SequenceEqual(current.Value))
+                {
+                    return new(false, $"A different file already exists at '{path}'. The image was not replaced.");
+                }
+            }
+            else
             {
                 MarkazorGitHubClientResult<MarkazorGitHubBlob> blob = await session.ExecuteGitHubAsync(
                     (client, token, ct) => client.CreateBlobAsync(asset.Content, token, ct), repository, cancellationToken).ConfigureAwait(false);
@@ -654,21 +686,5 @@ public sealed class MarkazorEditorService(IMarkazorClientSession session, IMarka
     private static string DescribeConflict()
     {
         return "GitHub rejected this revision. Review the current file before continuing.";
-    }
-    private static IReadOnlyList<MarkazorEditorAsset> GetReferencedAssets(
-        string markdown,
-        IReadOnlyList<MarkazorEditorAsset>? assets)
-    {
-        if (assets is null || assets.Count == 0)
-        {
-            return [];
-        }
-
-        return [.. assets.Where(asset => markdown.Contains(asset.MarkdownPath, StringComparison.Ordinal)).DistinctBy(static asset => asset.RepositoryPath, StringComparer.Ordinal),];
-    }
-
-    private static bool IsAssetPathAllowed(string normalizedPath)
-    {
-        return normalizedPath.Length > MarkazorRepositoryPaths.AssetsRoot.Length && normalizedPath.StartsWith(MarkazorRepositoryPaths.AssetsRoot, StringComparison.Ordinal);
     }
 }

@@ -12,7 +12,7 @@ const require = createRequire(new URL('../src/Markazor/package.json', import.met
 const { chromium } = require('playwright');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf' };
 
-test('published site boots built-in routes and edits through trimmed Blazor interop', { timeout: 60000 }, async t => {
+async function openPublishedSite(t) {
   await stat(resolve(root, '_markazor/app.html'));
   const server = createServer(async (request, response) => {
     try {
@@ -32,6 +32,37 @@ test('published site boots built-in routes and edits through trimmed Blazor inte
   });
   const browser = await chromium.launch();
   t.after(() => browser.close());
+  return { browser, origin: `http://127.0.0.1:${server.address().port}` };
+}
+
+test('draft images stay out of the published site and the browser offline cache', { timeout: 60000 }, async t => {
+  const { browser, origin } = await openPublishedSite(t);
+  const page = await browser.newPage();
+  const draftUrl = '/drafts/assets/draft-only.png';
+  assert.equal((await page.request.get(origin + draftUrl)).status(), 404);
+  assert.equal((await page.request.get(origin + '/assets/draft-only.png')).status(), 404);
+  await page.goto(origin);
+  const paths = await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    }
+    const paths = [];
+    for (const key of await caches.keys()) {
+      const cache = await caches.open(key);
+      for (const request of await cache.keys()) paths.push(new URL(request.url).pathname);
+    }
+    return paths;
+  });
+  assert.ok(paths.includes('/assets/shared.png'));
+  assert.ok(!paths.some(path => path.includes('draft-only.png') || path.includes('/drafts/')));
+  await page.context().setOffline(true);
+  assert.equal(await page.evaluate(async () => (await fetch('/assets/shared.png')).ok), true);
+  assert.equal(await page.evaluate(async path => fetch(path).then(response => response.ok, () => false), draftUrl), false);
+});
+
+test('published site boots built-in routes and edits through trimmed Blazor interop', { timeout: 60000 }, async t => {
+  const { browser, origin } = await openPublishedSite(t);
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block', hasTouch: true });
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -41,7 +72,6 @@ test('published site boots built-in routes and edits through trimmed Blazor inte
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   page.on('response', response => { if (response.status() >= 400) failed.push(`${response.status()} ${response.url()}`); });
   page.on('request', request => requests.push(request.url()));
-  const origin = `http://127.0.0.1:${server.address().port}`;
   await page.goto(origin);
   await page.waitForLoadState('networkidle');
   assert.ok(!requests.some(url => /markazor-markdown-editor[^/]*\.js/.test(url)), 'Public reading must not load Muya');
@@ -100,7 +130,8 @@ test('published site boots built-in routes and edits through trimmed Blazor inte
   const imagePreviewUrl = await page.locator('.mu-inline-image img').getAttribute('src');
   const markdown = await page.locator('.markazor-markdown-editor-fallback').inputValue();
   assert.ok(markdown.includes('Published 繁體中文.'));
-  assert.ok(markdown.includes('/assets/'));
+  assert.ok(markdown.includes('../drafts/assets/'));
+  assert.match(await page.locator('.markazor-draft-note').innerText(), /public repository/);
   assert.ok(!markdown.includes('blob:'));
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await page.getByRole('button', { name: 'Redo', exact: true }).click();

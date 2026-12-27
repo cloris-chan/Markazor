@@ -66,6 +66,34 @@ public sealed class MarkazorGitHubRepositoryClientTests
             Assert.Single(handler.Requests).RequestUri.ToString());
     }
 
+    [Theory]
+    [InlineData("img", "base64", "/wAB\n", 3, true)]
+    [InlineData("img", "base64", "/wAB", 2, false)]
+    [InlineData("img", "base64", "/wABAA==", 3, false)]
+    [InlineData("img", "base64", "!!!", 3, false)]
+    [InlineData("wrong", "base64", "/wAB", 3, false)]
+    [InlineData("img", "unknown", "/wAB", 3, false)]
+    public async Task ReadImageBlobChecksIdentityEncodingAndLimit(
+        string sha, string encoding, string content, int maxBytes, bool success)
+    {
+        using RecordingHandler handler = new();
+        handler.Enqueue(HttpStatusCode.OK, System.Text.Json.JsonSerializer.Serialize(new { sha, encoding, content }));
+        using HttpClient httpClient = new(handler);
+
+        MarkazorGitHubClientResult<byte[]> result = await CreateClient(httpClient).ReadBlobBytesAsync(
+            "img", "access-token", maxBytes, TestContext.Current.CancellationToken);
+
+        Assert.Equal(success, result.Succeeded);
+        if (success)
+        {
+            Assert.Equal(new byte[] { 255, 0, 1 }, result.Value);
+        }
+        else
+        {
+            Assert.Null(result.Value);
+        }
+    }
+
     [Fact]
     public async Task CreateBlobSendsBase64Payload()
     {

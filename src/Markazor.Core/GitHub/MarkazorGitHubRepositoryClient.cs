@@ -29,15 +29,7 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
 
     public async Task<MarkazorGitHubClientResult<MarkazorGitHubBlob>> ReadBlobAsync(string blobSha, string accessToken, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(blobSha);
-
-        MarkazorGitHubClientResult<GitHubBlobResponse> result = await SendAsync(
-            CreateRequest(
-                HttpMethod.Get,
-                BuildRepositoryUri($"git/blobs/{Uri.EscapeDataString(blobSha)}"),
-                accessToken),
-            MarkazorCoreJsonSerializerContext.Default.GitHubBlobResponse,
-            cancellationToken).ConfigureAwait(false);
+        MarkazorGitHubClientResult<GitHubBlobResponse> result = await GetBlobAsync(blobSha, accessToken, cancellationToken).ConfigureAwait(false);
 
         return MapResult(
             result,
@@ -48,6 +40,48 @@ public sealed class MarkazorGitHubRepositoryClient(HttpClient httpClient, Markaz
 
                 return new MarkazorGitHubBlob(response.Sha, response.Encoding, encodedContent, contentText);
             });
+    }
+
+    public async Task<MarkazorGitHubClientResult<byte[]>> ReadBlobBytesAsync(
+        string blobSha, string accessToken, int maxBytes, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        MarkazorGitHubClientResult<GitHubBlobResponse> result = await GetBlobAsync(blobSha, accessToken, cancellationToken).ConfigureAwait(false);
+        if (!result.Succeeded || result.Value is not { } blob)
+        {
+            return new(result.Kind, null, result.StatusCode, result.Message);
+        }
+
+        if (blob.Sha != blobSha || !string.Equals(blob.Encoding, "base64", StringComparison.OrdinalIgnoreCase))
+        {
+            return new(MarkazorGitHubClientResultKind.Error, null, result.StatusCode, "Unexpected GitHub blob response.");
+        }
+
+        string encoded = RemoveWhitespace(blob.Content);
+        if (encoded.Length > ((long)maxBytes + 2) / 3 * 4)
+        {
+            return new(MarkazorGitHubClientResultKind.Error, null, result.StatusCode, "The image exceeds the size limit.");
+        }
+
+        try
+        {
+            byte[] content = Convert.FromBase64String(encoded);
+            return content.Length <= maxBytes
+                ? new(MarkazorGitHubClientResultKind.Success, content, result.StatusCode, null)
+                : new(MarkazorGitHubClientResultKind.Error, null, result.StatusCode, "The image exceeds the size limit.");
+        }
+        catch (FormatException)
+        {
+            return new(MarkazorGitHubClientResultKind.Error, null, result.StatusCode, "The image content is not valid base64.");
+        }
+    }
+
+    private Task<MarkazorGitHubClientResult<GitHubBlobResponse>> GetBlobAsync(
+        string blobSha, string accessToken, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(blobSha);
+        return SendAsync(CreateRequest(HttpMethod.Get, BuildRepositoryUri($"git/blobs/{Uri.EscapeDataString(blobSha)}"), accessToken),
+            MarkazorCoreJsonSerializerContext.Default.GitHubBlobResponse, cancellationToken);
     }
 
     public async Task<MarkazorGitHubClientResult<MarkazorGitHubBlob>> CreateBlobAsync(ReadOnlyMemory<byte> content, string accessToken, CancellationToken cancellationToken = default)

@@ -38,6 +38,7 @@ public static class MarkazorServiceCollectionExtensions
         _ = services.AddScoped<MarkazorPwaUpdateService>();
         _ = services.AddScoped<IMarkazorPwaUpdateService>(
             static provider => provider.GetRequiredService<MarkazorPwaUpdateService>());
+        _ = services.AddScoped<IMarkazorMarkdownImages, MarkazorMarkdownImages>();
         _ = services.AddScoped<MarkazorEditorService>();
         _ = services.AddScoped<IMarkazorEditorService>(
             static provider => provider.GetRequiredService<MarkazorEditorService>());

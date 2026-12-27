@@ -239,6 +239,10 @@ Write-SmokeFile 'public/scripts/site.js' 'document.documentElement.dataset.marka
 Write-SmokeFile 'public/robots.txt' "User-agent: *`nAllow: /"
 Write-SmokeFile 'assets/smoke-asset.txt' 'smoke asset'
 [IO.File]::WriteAllBytes((Join-Path $generatedPath 'assets/site-icon.png'), [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lPyo1wAAAABJRU5ErkJggg=='))
+$draftImagesPath = Join-Path $generatedPath 'drafts/assets'
+New-Item -ItemType Directory -Path $draftImagesPath -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $generatedPath 'assets/site-icon.png') -Destination (Join-Path $draftImagesPath 'draft-only.png')
+Copy-Item -LiteralPath (Join-Path $generatedPath 'assets/site-icon.png') -Destination (Join-Path $generatedPath 'assets/shared.png')
 Write-SmokeFile 'posts/C# hello%.md' @'
 ---
 slug: hello-world
@@ -252,6 +256,8 @@ category: General
 # Hello World
 
 This file is compiled into `Markazor.Generated.SiteIndex`.
+
+![Shared](../assets/shared.png)
 '@
 Write-SmokeFile 'posts/first-update.md' @'
 ---
@@ -267,7 +273,7 @@ Short updates and longer articles share the same public content history.
 for ($index = 0; $index -lt 10; $index++) {
     Write-SmokeFile "posts/pagination-$index.md" "# Pagination $index"
 }
-Write-SmokeFile 'drafts/work-in-progress.md' "---`nslug: work-in-progress`ndraft: true`n---`nPrivate draft."
+Write-SmokeFile 'drafts/work-in-progress.md' "---`nslug: work-in-progress`ndraft: true`n---`nPrivate draft.`n![Draft](../drafts/assets/draft-only.png)`n![Shared](../assets/shared.png)"
 
 $watchOutput = (& dotnet watch --project $webProjectPath --list 2>&1) -join [Environment]::NewLine
 $watchOutput = $watchOutput.Replace('\', '/')
@@ -320,7 +326,7 @@ Assert-Files $publishedWebRoot @(
     '_markazor/content/posts/C# hello%.md.json', '_markazor/content/posts/first-update.md.json',
     'tags/c#/index.html', 'manifest.webmanifest', 'service-worker.js', 'service-worker-assets.js'
 )
-foreach ($relative in @('assets/smoke-asset.txt', 'assets/site-icon.png', 'public/markazor.settings.json', 'public/styles/site.css', 'public/scripts/site.js', 'public/robots.txt')) {
+foreach ($relative in @('assets/smoke-asset.txt', 'assets/shared.png', 'assets/site-icon.png', 'public/markazor.settings.json', 'public/styles/site.css', 'public/scripts/site.js', 'public/robots.txt')) {
     $source = Join-Path $generatedPath $relative
     $published = Join-Path $publishedWebRoot ($relative -replace '^public/', '')
     if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $published).Hash) {
@@ -343,16 +349,17 @@ foreach ($root in @($emptyWebRoot, $publishedWebRoot)) {
         }
     }
 }
-if (Test-Path -LiteralPath (Join-Path $publishedWebRoot '_markazor/content/drafts')) {
+if ((Test-Path -LiteralPath (Join-Path $publishedWebRoot '_markazor/content/drafts')) -or
+    (Get-ChildItem -LiteralPath $publishedWebRoot -Recurse -File -Filter 'draft-only.png')) {
     throw 'Published output must not contain drafts.'
 }
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $publishedWebRoot 'service-worker-assets.js')
-foreach ($excluded in @('drafts/', 'work-in-progress.md', 'staticwebapp.config.json')) {
+foreach ($excluded in @('drafts/', 'draft-only.png', 'work-in-progress.md', 'staticwebapp.config.json')) {
     if ($manifest.Contains($excluded, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Service worker assets must not include $excluded."
     }
 }
-foreach ($required in @('_markazor/content/posts/first-update.md.json', '_markazor/content/posts/C# hello%.md.json', 'tags/c#/index.html', 'assets/smoke-asset.txt', '_content/Markazor/markazor-markdown-editor.js')) {
+foreach ($required in @('_markazor/content/posts/first-update.md.json', '_markazor/content/posts/C# hello%.md.json', 'tags/c#/index.html', 'assets/smoke-asset.txt', 'assets/shared.png', '_content/Markazor/markazor-markdown-editor.js')) {
     if (-not $manifest.Contains($required, [StringComparison]::Ordinal)) {
         throw "Service worker assets are missing $required."
     }
