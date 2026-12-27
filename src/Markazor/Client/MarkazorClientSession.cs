@@ -38,13 +38,27 @@ public sealed class MarkazorClientSession(HttpClient httpClient) : IMarkazorClie
             _ = response.EnsureSuccessStatusCode();
 
             using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            SetupStatus = await JsonSerializer.DeserializeAsync(
+            MarkazorSetupStatus? status = await JsonSerializer.DeserializeAsync(
                 stream,
                 MarkazorCoreJsonSerializerContext.Default.MarkazorSetupStatus,
                 cancellationToken).ConfigureAwait(false);
 
-            return SetupStatus
-                ?? throw new HttpRequestException("The setup status endpoint returned an empty response.");
+            if (status is not
+                {
+                    MissingSettings: not null,
+                    Site.BaseUrls: not null,
+                    GitHub: not null,
+                    Repository: not null,
+                    Theme: not null,
+                    ExpectedStaticWebAppsBuildSettings: not null,
+                })
+            {
+                SetupStatus = null;
+                throw new HttpRequestException("The /api/setup/status response was incomplete. Check the Functions deployment and refresh.");
+            }
+
+            SetupStatus = status;
+            return status;
         }
         catch (JsonException ex)
         {

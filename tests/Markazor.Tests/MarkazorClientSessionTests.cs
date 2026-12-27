@@ -135,6 +135,23 @@ public sealed class MarkazorClientSessionTests
     }
 
     [Fact]
+    public async Task IncompleteSetupStatusCannotBecomeAnEditingTarget()
+    {
+        using SessionHandler handler = new()
+        {
+            SetupStatusBody = """{"ready":true,"settingsFileExists":true,"site":{},"repository":{},"theme":{}}""",
+        };
+        using HttpClient http = new(handler) { BaseAddress = new Uri("https://markazor.test/") };
+        using MarkazorClientSession session = new(http);
+
+        HttpRequestException error = await Assert.ThrowsAsync<HttpRequestException>(
+            () => session.LoadSetupStatusAsync(TestContext.Current.CancellationToken));
+
+        Assert.Contains("/api/setup/status", error.Message, StringComparison.Ordinal);
+        Assert.Null(session.SetupStatus);
+    }
+
+    [Fact]
     public async Task LoadSetupStatusDeserializesPublicBaseUrls()
     {
         using SessionHandler handler = new();
@@ -148,6 +165,7 @@ public sealed class MarkazorClientSessionTests
         MarkazorSetupStatus? status = await session.LoadSetupStatusAsync(testCancellationToken);
 
         Assert.NotNull(status);
+        Assert.Equal("status-client", status.GitHub.ClientId);
         Assert.Equal([new Uri("https://status.example/")], status.Site.BaseUrls);
         Assert.Equal("https://status.example/", status.Site.PrimaryBaseUrl?.ToString());
     }
@@ -544,7 +562,8 @@ public sealed class MarkazorClientSessionTests
                       "ready":true,
                       "missingSettings":{{SetupMissingSettingsJson}},
                       "site":{"baseUrls":["https://status.example/"],"description":"Status description"},
-                      "github":{"clientId":"status-client"},
+                      "gitHub":{"clientId":"status-client"},
+                      "theme":{"name":"default"},
                       "repository":{"owner":"{{StatusRepositoryOwner}}","name":"{{StatusRepositoryName}}","defaultBranch":"main"},
                       "expectedStaticWebAppsBuildSettings":{
                         "appLocation":"src/App",

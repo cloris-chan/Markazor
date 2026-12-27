@@ -272,6 +272,7 @@ async function fixtureRepository(context, origin) {
     requests: [],
     unexpected: [],
     read(path) { return blobs.get(this.files.get(path)); },
+    put(path, content) { this.files.set(path, addBlob(content)); },
   };
   let staged;
   let candidate;
@@ -283,7 +284,7 @@ async function fixtureRepository(context, origin) {
   await context.route(origin + '/api/setup/status', route => route.fulfill({ json: {
     ready: true, settingsFileExists: true, missingSettings: [],
     site: { name: 'Local site', baseUrls: [origin + '/'] },
-    github: { clientId: 'local-test' },
+    gitHub: { clientId: 'local-test' },
     repository: { owner: 'author', name: 'site', defaultBranch: 'main' },
     theme: { name: 'default' },
     expectedStaticWebAppsBuildSettings: { appLocation: 'src/Site.Web', apiLocation: 'src/Site.Functions', outputLocation: 'wwwroot' },
@@ -323,6 +324,20 @@ async function fixtureRepository(context, origin) {
         }] });
       }
     }
+    if ((method === 'PUT' || method === 'DELETE') && endpoint.startsWith('contents/')) {
+      const file = endpoint.slice('contents/'.length);
+      if (input.sha !== git.files.get(file) || input.branch !== 'main') {
+        return respond({ message: 'sha mismatch' }, 409);
+      }
+      if (method === 'DELETE') git.files.delete(file);
+      else git.put(file, Buffer.from(input.content, 'base64'));
+      git.commits++;
+      git.head = String(git.commits + 1).repeat(40);
+      return respond({
+        content: method === 'DELETE' ? null : { path: file, sha: git.files.get(file) },
+        commit: { sha: git.head },
+      });
+    }
     if (method === 'POST' && endpoint === 'git/blobs') return respond({ sha: addBlob(Buffer.from(input.content, 'base64')) }, 201);
     if (method === 'POST' && endpoint === 'git/trees' && input.base_tree === 'tree-' + git.head) {
       staged = new Map(git.files);
@@ -351,31 +366,119 @@ async function fixtureRepository(context, origin) {
   return git;
 }
 
-test('two Studio tabs keep the selected revision, stage and promote an image, then verify the deployed commit', { timeout: 90000 }, async t => {
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+
+async function openStudio(t, { expectConflict = false } = {}) {
   const { browser, origin } = await openPublishedSite(t);
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
   context.setDefaultTimeout(10000);
   const git = await fixtureRepository(context, origin);
   const errors = [];
-  async function writer() {
+  async function open(path) {
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.goto(origin + '/studio/write');
-    await page.locator('.is-muya-ready').waitFor({ timeout: 20000 });
+    page.on('console', message => {
+      if (message.type() !== 'error') return;
+      if (expectConflict && message.text().includes('409 (Conflict)')) return;
+      errors.push(message.text());
+    });
+    await page.goto(origin + path);
+    if (path === '/studio/write') await page.locator('.is-muya-ready').waitFor({ timeout: 20000 });
     return page;
   }
-  async function append(page, text) {
-    await page.locator('.mu-paragraph-content').first().click();
-    await page.keyboard.press('End');
-    await page.keyboard.insertText(text);
-    await page.waitForFunction(text => document.querySelector('.markazor-markdown-editor-fallback')?.value.includes(text), text);
+  t.after(() => {
+    assert.deepEqual(git.unexpected, []);
+    assert.deepEqual(errors, []);
+  });
+  return { context, open, git, errors };
+}
+
+async function append(page, text) {
+  await page.locator('.mu-paragraph-content').first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(text);
+  await page.waitForFunction(text => document.querySelector('.markazor-markdown-editor-fallback')?.value.includes(text), text);
+}
+
+test('two settings forms preserve local input and compare remote changes without a second write', { timeout: 60000 }, async t => {
+  const { git, open } = await openStudio(t);
+  const path = 'public/markazor.settings.json';
+  git.put(path, JSON.stringify({
+    site: { name: 'Repository title', description: 'From GitHub', baseUrls: ['https://example.test/'] },
+    github: { clientId: 'local-test' },
+    repository: { owner: 'author', name: 'site', defaultBranch: 'main' },
+    theme: { name: 'default' },
+  }));
+  const title = page => page.locator('.markazor-site-title-field input');
+  const description = page => page.getByLabel('Site Description', { exact: true });
+  async function settings() {
+    const page = await open('/studio/settings');
+    await page.waitForFunction(() => document.querySelector('.markazor-site-title-field input')?.value === 'Repository title',
+      null, { timeout: 20000 });
+    assert.equal(await description(page).inputValue(), 'From GitHub');
+    return page;
   }
-  const button = (page, name) => page.getByRole('button', { name, exact: true });
-  const review = await writer();
+  const first = await settings();
+  const second = await settings();
+  await description(first).fill('Author one saved');
+  await button(first, 'Save Settings').click();
+  await first.locator('.markazor-deployment a').first().waitFor();
+  assert.equal(git.commits, 1);
+  await title(second).fill('Author two kept');
+  await button(second, 'Save Settings').click();
+  await second.locator('.markazor-conflict').waitFor();
+  assert.equal(git.commits, 1);
+  assert.equal(await title(second).inputValue(), 'Author two kept');
+  assert.match(await second.locator('.markazor-conflict textarea').inputValue(), /Author one saved/);
+  await button(second, 'Use GitHub settings').click();
+  await second.locator('.markazor-conflict').waitFor({ state: 'detached' });
+  assert.equal(await description(second).inputValue(), 'Author one saved');
+  assert.equal(await title(second).inputValue(), 'Repository title');
+  assert.equal(git.requests.filter(request => request.startsWith('PUT ')).length, 1);
+});
+
+test('deletion can be cancelled and requires a new confirmation after a conflict', { timeout: 60000 }, async t => {
+  const { git, open } = await openStudio(t, { expectConflict: true });
+  const page = await open('/studio/write');
+  const deletions = () => git.requests.filter(request => request.startsWith('DELETE ')).length;
+  async function confirmDelete(accept) {
+    const dialog = page.waitForEvent('dialog');
+    const click = button(page, 'Delete').click();
+    const prompt = await dialog;
+    const message = prompt.message();
+    if (accept) await prompt.accept();
+    else await prompt.dismiss();
+    await click;
+    return message;
+  }
+  await append(page, ' Mine!');
+  const prompt = await confirmDelete(false);
+  assert.match(prompt, /drafts\/hello\.md/);
+  assert.match(prompt, /unsaved/i);
+  assert.equal(deletions(), 0);
+  git.put('drafts/hello.md', '---\ntitle: Hello\nslug: hello\ndraft: true\n---\nOther draft');
+  await confirmDelete(true);
+  await page.locator('.markazor-conflict').waitFor();
+  assert.equal(git.commits, 0);
+  assert.equal(await button(page, 'Delete').isDisabled(), true);
+  assert.match(await page.locator('.markazor-conflict textarea').first().inputValue(), /Mine!/);
+  assert.match(await page.locator('.markazor-conflict textarea').last().inputValue(), /Other draft/);
+  page.once('dialog', dialog => dialog.accept());
+  await button(page, 'Use GitHub version').click();
+  await page.getByText('Using the GitHub version.', { exact: true }).waitFor();
+  assert.match(await confirmDelete(true), /drafts\/hello\.md/);
+  await page.getByText('Deleted from GitHub.', { exact: true }).waitFor();
+  assert.equal(git.files.has('drafts/hello.md'), false);
+  assert.equal(git.commits, 1);
+  assert.equal(deletions(), 2);
+});
+
+test('two Studio tabs keep the selected revision, stage and promote an image, then verify the deployed commit', { timeout: 90000 }, async t => {
+  const { context, open, git, errors } = await openStudio(t);
+  const review = await open('/studio/write');
   try {
     await review.getByRole('checkbox', { name: 'Select Hello' }).check();
-    const edit = await writer();
+    const edit = await open('/studio/write');
     await append(edit, ' Current draft.');
     const png = await edit.evaluate(() => {
       const canvas = document.createElement('canvas');
@@ -435,8 +538,6 @@ test('two Studio tabs keep the selected revision, stage and promote an image, th
     await review.getByText('Live on the production site', { exact: true }).waitFor();
     assert.equal(await state.textContent(), 'Live on the production site');
     assert.equal(git.commits, 2, 'Checking status must never resubmit a write');
-    assert.deepEqual(git.unexpected, []);
-    assert.deepEqual(errors, []);
   } catch (error) {
     const screens = await Promise.all(context.pages().map(page => page.locator('body').innerText().catch(() => 'closed')));
     throw new Error([error.message, ...errors, ...git.unexpected, ...git.requests.slice(-10), ...screens].join('\n'), { cause: error });
