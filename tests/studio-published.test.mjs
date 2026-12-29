@@ -9,10 +9,10 @@ import { dirname, extname, resolve, sep } from 'node:path';
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = resolve(repository, process.env.MARKAZOR_PUBLISHED_ROOT || 'artifacts/template-smoke/publish/web/wwwroot');
 const require = createRequire(new URL('../src/Markazor/package.json', import.meta.url));
-const { chromium } = require('playwright');
+const { chromium, firefox, webkit } = require('playwright');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf' };
 
-async function openPublishedSite(t) {
+async function openPublishedSite(t, engine = chromium) {
   await stat(resolve(root, '_markazor/app.html'));
   const server = createServer(async (request, response) => {
     try {
@@ -30,7 +30,7 @@ async function openPublishedSite(t) {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   });
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   t.after(() => browser.close());
   return { browser, origin: `http://127.0.0.1:${server.address().port}` };
 }
@@ -182,8 +182,13 @@ test('published site boots built-in routes and edits through trimmed Blazor inte
   assert.deepEqual(failed, []);
 });
 
-test('published Studio restores an unsaved new draft and its original image after a tab closes', { timeout: 60000 }, async t => {
-  const { browser, origin } = await openPublishedSite(t);
+for (const engine of [chromium, firefox, webkit]) {
+  test(`${engine.name()}: published Studio previews an uploaded image and restores it with the unsaved draft`,
+    { timeout: 60000 }, t => verifyDraftImageRecovery(t, engine));
+}
+
+async function verifyDraftImageRecovery(t, engine) {
+  const { browser, origin } = await openPublishedSite(t, engine);
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
   context.setDefaultTimeout(10000);
   const errors = [];
@@ -222,6 +227,7 @@ test('published Studio restores an unsaved new draft and its original image afte
   await first.locator('input[type=file]').setInputFiles({ name: 'untitled.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
   await first.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 27 &&
     document.querySelector('.markazor-markdown-editor-fallback').value.includes('../drafts/assets/'));
+  await first.locator('.mu-inline-image img').waitFor({ state: 'visible' });
   await first.locator('.markazor-local-save').waitFor();
   const body = await first.locator('.markazor-markdown-editor-fallback').inputValue();
   assert.ok(!body.includes('blob:'));
@@ -251,7 +257,7 @@ test('published Studio restores an unsaved new draft and its original image afte
   assert.equal(await third.locator('.markazor-recovery-row').count(), 0);
   assert.deepEqual(mutations, []);
   assert.deepEqual(errors, []);
-});
+}
 
 // Keep the real trimmed client and Git data protocol in the test. The repository
 // and Actions responses are local fixtures, so no external writes are possible.

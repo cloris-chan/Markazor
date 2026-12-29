@@ -267,12 +267,20 @@ export async function insertText(id, markdown, sources = {}) {
   if (!instance || instance.disabled) return;
   await setImageSources(id, sources);
   activeBlock(instance);
-  const selection = instance.muya.editor.selection;
-  const current = selection.getSelection();
-  if (current) selection.setSelection(current);
-  const transfer = new DataTransfer();
-  transfer.setData('text/plain', rewriteImageUrls(markdown, instance.imageSources));
-  await instance.muya.editor.clipboard.pasteHandler(new ClipboardEvent('paste', { clipboardData: transfer }));
+
+  // Firefox gives a synthetic paste event its own empty DataTransfer.
+  const paste = new ClipboardEvent('paste', { clipboardData: new DataTransfer() });
+  paste.clipboardData.setData('text/plain', rewriteImageUrls(markdown, instance.imageSources));
+  await instance.muya.editor.clipboard.pasteHandler(paste);
+
+  // Muya can leave the caret inside the non-editable image while it loads.
+  // Anchor it after the preview so another image or typed text follows it.
+  const caret = document.getSelection();
+  const image = caret?.anchorNode?.closest?.('.mu-inline-image');
+  if (image && caret.isCollapsed && instance.host.contains(image)) {
+    const next = image.nextSibling ?? image.parentNode.appendChild(document.createTextNode(''));
+    caret.collapse(next, 0);
+  }
   await settled();
   await notify(instance);
 }

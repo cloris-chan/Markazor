@@ -456,19 +456,33 @@ for (const engine of browsers) {
     assert.ok(edited.includes('/assets/book.png'));
     assert.ok(!edited.includes('blob:'));
 
+    const insertImage = alt => page.evaluate(({ alt, url }) => window.adapter.insertText(
+      'editor', `![${alt}](../drafts/assets/cover.png)`, { '../drafts/assets/cover.png': url }
+    ), { alt, url: blob });
+    await load('前後');
+    await paragraph.click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await insertImage('封面');
+    edited = await value();
+    assert.equal(edited.trimEnd(), '前![封面](../drafts/assets/cover.png)後');
+    assert.equal(await page.evaluate(() => window.calls.findLast(call => call.method === 'NotifyEditorChanged')?.args[0]), edited);
+    await page.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 32);
+
+    await load('');
+    await paragraph.click();
+    await insertImage('圖一');
+    await insertImage('圖二');
+    await page.keyboard.insertText('說明');
+    assert.equal((await value()).trimEnd(), '![圖一](../drafts/assets/cover.png)![圖二](../drafts/assets/cover.png)說明');
+
     await load('Drop here.');
-    const clipboard = await page.evaluate(() => {
-      const transfer = new DataTransfer();
+    await page.evaluate(() => {
+      const event = new ClipboardEvent('paste', { bubbles: true, clipboardData: new DataTransfer() });
       const file = new File([new Uint8Array([1, 2, 3])], 'pasted.png', { type: 'image/png' });
-      transfer.items.add(file);
-      const filesBefore = transfer.files.length;
-      const event = new ClipboardEvent('paste', { bubbles: true, clipboardData: transfer });
-      const eventFiles = event.clipboardData?.files.length ?? 0;
-      if (eventFiles !== 1) Object.defineProperty(event, 'clipboardData', { value: { files: [file] } });
+      event.clipboardData.items.add(file);
       document.querySelector('#host').dispatchEvent(event);
-      return { filesBefore, eventFiles };
     });
-    console.log(`${engine} synthetic clipboard: ${JSON.stringify(clipboard)}`);
     await page.waitForFunction(() => window.calls.some(call => ['NotifyImageFile', 'NotifyEditorError'].includes(call.method)));
     assert.ok(await page.evaluate(() => window.calls.some(call => call.method === 'NotifyImageFile')), JSON.stringify(await page.evaluate(() => window.calls)));
     assert.equal(await page.evaluate(() => window.calls.find(call => call.method === 'NotifyImageFile').args[0]), 'pasted.png');
