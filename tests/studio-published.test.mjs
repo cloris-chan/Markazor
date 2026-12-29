@@ -258,6 +258,7 @@ test('published Studio restores an unsaved new draft and its original image afte
 async function fixtureRepository(context, origin) {
   const draft = 'drafts/hello.md';
   const blobs = new Map();
+  let heldBranch;
   const addBlob = content => {
     const id = String(blobs.size + 1).padStart(40, '0');
     blobs.set(id, Buffer.from(content));
@@ -273,10 +274,12 @@ async function fixtureRepository(context, origin) {
     unexpected: [],
     read(path) { return blobs.get(this.files.get(path)); },
     put(path, content) { this.files.set(path, addBlob(content)); },
+    // A branch read can lag behind a successful write. Commits addressed by SHA stay immutable.
+    holdBranch() { heldBranch = { head: this.head, files: new Map(this.files) }; },
   };
   let staged;
   let candidate;
-  const ref = () => ({ ref: 'refs/heads/main', object: { sha: git.head, type: 'commit' } });
+  const ref = (sha = git.head) => ({ ref: 'refs/heads/main', object: { sha, type: 'commit' } });
   const tree = (sha, files) => ({
     sha, truncated: false, tree: [...files].map(([path, sha]) => ({ path, sha, mode: '100644', type: 'blob' })),
   });
@@ -307,9 +310,11 @@ async function fixtureRepository(context, origin) {
     }
     const endpoint = path.replace(/^\/repos\/author\/site\//, '');
     if (method === 'GET') {
-      if (endpoint === 'git/ref/heads/main') return respond(ref());
-      if (endpoint === 'git/commits/' + git.head) return respond({ sha: git.head, tree: { sha: 'tree-' + git.head } });
-      if (endpoint === 'git/trees/tree-' + git.head) return respond(tree('tree-' + git.head, git.files));
+      if (endpoint === 'git/ref/heads/main') return respond(ref(heldBranch?.head));
+      for (const { head, files } of heldBranch ? [heldBranch, git] : [git]) {
+        if (endpoint === 'git/commits/' + head) return respond({ sha: head, tree: { sha: 'tree-' + head } });
+        if (endpoint === 'git/trees/tree-' + head) return respond(tree('tree-' + head, files));
+      }
       if (endpoint.startsWith('git/blobs/')) return respond(blob(endpoint.split('/').pop()));
       if (endpoint.startsWith('contents/')) {
         const file = endpoint.slice('contents/'.length);
@@ -383,7 +388,9 @@ async function openStudio(t, { expectConflict = false } = {}) {
       errors.push(message.text());
     });
     await page.goto(origin + path);
-    if (path === '/studio/write') await page.locator('.is-muya-ready').waitFor({ timeout: 20000 });
+    if (path === '/studio/write') {
+      await page.locator('.is-muya-ready').or(page.getByText('No documents yet.')).waitFor({ timeout: 20000 });
+    }
     return page;
   }
   t.after(() => {
@@ -399,6 +406,65 @@ async function append(page, text) {
   await page.keyboard.insertText(text);
   await page.waitForFunction(text => document.querySelector('.markazor-markdown-editor-fallback')?.value.includes(text), text);
 }
+
+test('Content follows the first save and publish even when the branch still returns the previous commit', { timeout: 60000 }, async t => {
+  const { git, open } = await openStudio(t);
+  git.files.clear();
+  const page = await open('/studio/write');
+  const content = page.locator('#markazor-content-browser');
+  const rows = content.locator('.markazor-article-row');
+  const counts = content.locator('.markazor-sidebar-metrics strong');
+  const title = '從草稿到上線';
+  await content.locator('summary').click();
+  await content.getByLabel('Title').fill(title);
+  await content.getByLabel('Slug').fill('first-post');
+  await button(content, 'New Draft').click();
+  await append(page, ' A first post.');
+
+  git.holdBranch();
+  await button(page, 'Save').click();
+  await page.getByText('Saved to GitHub as a draft.', { exact: true }).waitFor();
+  assert.deepEqual([...git.files.keys()], ['drafts/first-post.md']);
+  assert.deepEqual(await counts.allTextContents(), ['1', '1', '0']);
+  assert.deepEqual(await rows.locator('small').allTextContents(), ['drafts/first-post.md']);
+  assert.equal(await rows.locator('.markazor-article-title').innerText(), title);
+  assert.equal(await rows.locator('.markazor-draft-badge').count(), 1);
+
+  const search = content.getByRole('searchbox');
+  await search.fill('上線');
+  git.holdBranch();
+  await button(page, 'Publish').click();
+  await page.getByText('Published to GitHub.', { exact: true }).waitFor();
+  assert.deepEqual([...git.files.keys()], ['posts/first-post.md']);
+  assert.deepEqual(await counts.allTextContents(), ['1', '0', '1']);
+  assert.equal(await search.inputValue(), '上線');
+  assert.deepEqual(await rows.locator('small').allTextContents(), ['posts/first-post.md']);
+  assert.equal(await rows.locator('.markazor-article-title').innerText(), title);
+  assert.equal(await rows.locator('.markazor-draft-badge').count(), 0);
+  assert.equal(await rows.getByRole('checkbox').count(), 0);
+  assert.equal(git.commits, 2);
+});
+
+test('publishing selected drafts updates the active Content filter in one commit', { timeout: 60000 }, async t => {
+  const { git, open } = await openStudio(t);
+  git.put('drafts/second.md', '---\ntitle: Second\nslug: second\ndraft: true\n---\nAnother paragraph');
+  const page = await open('/studio/write');
+  const content = page.locator('#markazor-content-browser');
+  await button(content, '2 drafts').click();
+  await content.getByRole('checkbox', { name: 'Select Hello' }).check();
+  await content.getByRole('checkbox', { name: 'Select Second' }).check();
+  git.holdBranch();
+  await button(content, 'Publish selected (2)').click();
+  await page.getByText('Published 2 drafts to GitHub.', { exact: true }).waitFor();
+
+  assert.equal(git.commits, 1);
+  assert.deepEqual(await content.locator('.markazor-sidebar-metrics strong').allTextContents(), ['2', '0', '2']);
+  assert.equal(await content.locator('.markazor-article-row').count(), 0);
+  assert.equal(await content.locator('.markazor-publish-selected').count(), 0);
+  await button(content, '2 public').click();
+  assert.deepEqual((await content.locator('.markazor-article-row small').allTextContents()).sort(),
+    ['posts/hello.md', 'posts/second.md']);
+});
 
 test('two settings forms preserve local input and compare remote changes without a second write', { timeout: 60000 }, async t => {
   const { git, open } = await openStudio(t);
@@ -466,9 +532,11 @@ test('deletion can be cancelled and requires a new confirmation after a conflict
   page.once('dialog', dialog => dialog.accept());
   await button(page, 'Use GitHub version').click();
   await page.getByText('Using the GitHub version.', { exact: true }).waitFor();
+  git.holdBranch();
   assert.match(await confirmDelete(true), /drafts\/hello\.md/);
   await page.getByText('Deleted from GitHub.', { exact: true }).waitFor();
   assert.equal(git.files.has('drafts/hello.md'), false);
+  assert.equal(await page.locator('.markazor-article-row').count(), 0);
   assert.equal(git.commits, 1);
   assert.equal(deletions(), 2);
 });
@@ -515,12 +583,14 @@ test('two Studio tabs keep the selected revision, stage and promote an image, th
     review.once('dialog', dialog => dialog.accept());
     await button(review, 'Use GitHub version').click();
     await review.waitForFunction(() => document.querySelector('.mu-inline-image img')?.naturalWidth === 23);
+    git.holdBranch();
     await button(review, 'Publish').click();
     const state = review.locator('.markazor-deployment [role=status]');
     await review.getByText('Deployment pending', { exact: true }).waitFor();
     assert.equal(git.commits, 2);
     assert.equal(git.head, 'c'.repeat(40));
     assert.equal(git.files.has('drafts/hello.md'), false);
+    assert.deepEqual(await review.locator('.markazor-article-row small').allTextContents(), ['posts/hello.md']);
     assert.ok(git.files.has(image), 'Other drafts can still use the shared blob');
     const publicPath = image.slice('drafts/'.length);
     assert.equal(git.files.get(publicPath), git.files.get(image));

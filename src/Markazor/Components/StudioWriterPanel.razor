@@ -631,7 +631,8 @@
             {
                 Catalog.Remove(entry.RelativePath);
                 selectedDrafts.Remove(entry.RelativePath);
-                await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await Catalog.RefreshAsync().ConfigureAwait(false);
+                PruneDraftSelection();
                 SetError("This file no longer exists on GitHub. The content list was refreshed.");
             }
             else
@@ -694,7 +695,7 @@
         {
             TrackCommit(result.CommitSha, !IsDraftPath(result.Value.Path));
             await ApplyCommittedDocumentAsync(result.Value, submittedVersion).ConfigureAwait(false);
-            await RefreshEditorCatalogAsync().ConfigureAwait(false);
+            await RefreshAfterWriteAsync(result.CommitSha).ConfigureAwait(false);
             SetSuccess(IsDraftPath(result.Value.Path) ? "Saved to GitHub as a draft." : "Saved to GitHub.");
         }
         else
@@ -771,17 +772,16 @@
                 if (editVersion == submittedVersion)
                 {
                     await ApplyDocumentAsync(new MarkazorEditorDocument(string.Empty, string.Empty, null), isNew: false).ConfigureAwait(false);
+                    SetSuccess("Deleted from GitHub.");
                 }
                 else
                 {
                     MakeDraftCopy();
                     QueueLocalSave();
                     SetSuccess("Deleted from GitHub. Your newer edits are in a new draft.");
-                    await RefreshEditorCatalogAsync().ConfigureAwait(false);
-                    return;
                 }
-                await RefreshEditorCatalogAsync().ConfigureAwait(false);
-                SetSuccess("Deleted from GitHub.");
+
+                await RefreshAfterWriteAsync(result.CommitSha).ConfigureAwait(false);
             }
             else
             {
@@ -820,7 +820,7 @@
                 TrackCommit(result.CommitSha, changesSite: true);
                 selectedDrafts.Remove(draftPath);
                 await ApplyCommittedDocumentAsync(result.Value, submittedVersion).ConfigureAwait(false);
-                await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await RefreshAfterWriteAsync(result.CommitSha).ConfigureAwait(false);
                 SetSuccess("Published to GitHub.");
             }
             else
@@ -869,7 +869,7 @@
                     MarkazorEditorDocument published = result.PublishedDocuments[currentDraftIndex];
                     await ApplyCommittedDocumentAsync(published, submittedVersion).ConfigureAwait(false);
                 }
-                await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                await RefreshAfterWriteAsync(result.CommitSha).ConfigureAwait(false);
 
                 SetSuccess($"Published {result.PublishedDocuments.Count} drafts to GitHub.");
             }
@@ -878,7 +878,7 @@
                 if (result.Kind == MarkazorGitHubClientResultKind.Conflict)
                 {
                     selectedDrafts.Clear();
-                    await RefreshEditorCatalogAsync().ConfigureAwait(false);
+                    await Catalog.RefreshAsync().ConfigureAwait(false);
                 }
 
                 SetError(result.Message ?? "Unable to publish the selected drafts.");
@@ -1312,9 +1312,14 @@
         }
     }
 
-    private async Task RefreshEditorCatalogAsync()
+    private async Task RefreshAfterWriteAsync(string? commitSha)
     {
-        await Catalog.RefreshAsync().ConfigureAwait(false);
+        // The editor has already applied the write. A branch read can still point to its parent.
+        if (!string.IsNullOrWhiteSpace(commitSha))
+        {
+            await Catalog.RefreshAtCommitAsync(commitSha).ConfigureAwait(false);
+        }
+
         PruneDraftSelection();
     }
 

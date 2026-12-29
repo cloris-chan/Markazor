@@ -18,7 +18,16 @@ public sealed class MarkazorContentCatalog(IMarkazorClientSession session, Marka
 
     public string? Warning { get; private set; }
 
-    public async Task<IReadOnlyList<MarkazorContentEntry>> RefreshAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<MarkazorContentEntry>> RefreshAsync(CancellationToken cancellationToken = default) =>
+        RefreshCoreAsync(null, cancellationToken);
+
+    public Task<IReadOnlyList<MarkazorContentEntry>> RefreshAtCommitAsync(string commitSha, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitSha);
+        return RefreshCoreAsync(commitSha, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<MarkazorContentEntry>> RefreshCoreAsync(string? commitSha, CancellationToken cancellationToken)
     {
         int request = Interlocked.Increment(ref revision);
         try
@@ -45,18 +54,31 @@ public sealed class MarkazorContentCatalog(IMarkazorClientSession session, Marka
             MarkazorRepositoryStatus target = status.Repository;
             SelectRepository(target);
             MarkazorRepositorySettings settings = target.ToRepositorySettings();
-            MarkazorGitHubClientResult<MarkazorGitHubCommit> head = await session.ReadBranchAsync(settings, cancellationToken).ConfigureAwait(false);
-            if (!head.Succeeded || head.Value is null)
+            MarkazorGitHubClientResult<MarkazorGitHubCommit> commit = commitSha is null
+                ? await session.ReadBranchAsync(settings, cancellationToken).ConfigureAwait(false)
+                : await session.ExecuteGitHubAsync((client, token, ct) => client.GetCommitAsync(commitSha, token, ct),
+                    settings, cancellationToken).ConfigureAwait(false);
+            if (!commit.Succeeded || commit.Value is null)
             {
-                return Preserve(request, DescribeFallback(head));
+                return Preserve(request, DescribeFallback(commit));
+            }
+
+            if (string.IsNullOrWhiteSpace(commit.Value.TreeSha) || (commitSha is not null && commit.Value.Sha != commitSha))
+            {
+                return Preserve(request, "GitHub did not confirm the requested commit. The previous content list was preserved.");
             }
 
             MarkazorGitHubClientResult<MarkazorGitHubTree> tree = await session.ExecuteGitHubAsync(
-                (client, token, ct) => client.GetTreeAsync(head.Value.TreeSha, token, recursive: true, cancellationToken: ct),
+                (client, token, ct) => client.GetTreeAsync(commit.Value.TreeSha, token, recursive: true, cancellationToken: ct),
                 settings, cancellationToken).ConfigureAwait(false);
             if (!tree.Succeeded || tree.Value is null)
             {
                 return Preserve(request, DescribeFallback(tree));
+            }
+
+            if (tree.Value.Sha != commit.Value.TreeSha)
+            {
+                return Preserve(request, "GitHub did not return the requested tree. The previous content list was preserved.");
             }
 
             if (tree.Value.Truncated)

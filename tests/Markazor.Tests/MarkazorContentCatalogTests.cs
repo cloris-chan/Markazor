@@ -132,6 +132,45 @@ public sealed class MarkazorContentCatalogTests
     }
 
     [Fact]
+    public async Task WriteRefreshUsesTheConfirmedCommitAndManualRefreshReadsTheBranch()
+    {
+        using CatalogHandler handler = new(RuntimeTree("saved"));
+        using FakeSession session = new(handler);
+        MarkazorContentCatalog catalog = new(session, new MarkazorOptions());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        catalog.UpsertDocument("drafts/runtime.md", "---\ntitle: Saved title\n---\nArticle", "saved");
+
+        IReadOnlyList<MarkazorContentEntry> written = await catalog.RefreshAtCommitAsync("commit-1", ct);
+
+        Assert.Equal("Saved title", Assert.Single(written).Title);
+        Assert.False(catalog.IsBuildIndexFallback);
+        Assert.Null(catalog.Warning);
+        Assert.Equal(0, handler.BranchReads);
+        Assert.Equal(0, handler.BlobCount);
+
+        handler.TreeBody = RuntimeTree("remote");
+        Assert.Equal("GitHub remote", Assert.Single(await catalog.RefreshAsync(ct)).Title);
+        Assert.Equal(1, handler.BranchReads);
+    }
+
+    [Theory]
+    [InlineData("other-commit", "tree-1")]
+    [InlineData("commit-1", "other-tree")]
+    public async Task MismatchedCommitOrTreeCannotUndoAConfirmedWrite(string requestedCommit, string returnedTree)
+    {
+        using CatalogHandler handler = new($$"""{"sha":"{{returnedTree}}","truncated":false,"tree":[]}""");
+        using FakeSession session = new(handler);
+        MarkazorContentCatalog catalog = new(session, new MarkazorOptions());
+        catalog.UpsertDocument("drafts/runtime.md", "---\ntitle: Saved title\n---\nArticle", "saved");
+
+        IReadOnlyList<MarkazorContentEntry> entries = await catalog.RefreshAtCommitAsync(requestedCommit, TestContext.Current.CancellationToken);
+
+        Assert.Equal("saved", Assert.Single(entries).Sha);
+        Assert.Contains("preserved", catalog.Warning, StringComparison.Ordinal);
+        Assert.Equal(0, handler.BranchReads);
+    }
+
+    [Fact]
     public async Task OlderRefreshCannotOverwriteANewerSaveOrResurrectADeletion()
     {
         using CatalogHandler handler = new(RuntimeTree("old"));
@@ -288,6 +327,8 @@ public sealed class MarkazorContentCatalogTests
 
         public int BlobCount { get; private set; }
 
+        public int BranchReads { get; private set; }
+
         public bool BlobAvailable { get; set; } = true;
 
         protected override async Task<HttpResponseMessage> SendAsync(
@@ -314,7 +355,13 @@ public sealed class MarkazorContentCatalogTests
                 };
             }
 
-            string body = path.Contains("/git/ref/", StringComparison.Ordinal)
+            bool readsBranch = path.Contains("/git/ref/", StringComparison.Ordinal);
+            if (readsBranch)
+            {
+                BranchReads++;
+            }
+
+            string body = readsBranch
                 ? """{"ref":"refs/heads/main","object":{"sha":"commit-1","type":"commit"}}"""
                 : path.Contains("/git/commits/", StringComparison.Ordinal)
                     ? """{"sha":"commit-1","tree":{"sha":"tree-1","type":"tree"}}"""
